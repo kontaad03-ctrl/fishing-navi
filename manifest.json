@@ -1,0 +1,26 @@
+{
+  "background_color": "#072f42",
+  "description": "全国の漁港から、範囲を指定して今日のおすすめトップ3を理由付きで出す釣行判断PWA",
+  "display": "standalone",
+  "icons": [
+    {
+      "purpose": "any",
+      "sizes": "any",
+      "src": "icons/icon.svg",
+      "type": "image/svg+xml"
+    },
+    {
+      "purpose": "maskable",
+      "sizes": "any",
+      "src": "icons/icon.svg",
+      "type": "image/svg+xml"
+    }
+  ],
+  "lang": "ja",
+  "name": "フィッシングナビ",
+  "orientation": "portrait",
+  "scope": "./",
+  "short_name": "フィッシングナビ",
+  "start_url": "./index.html",
+  "theme_color": "#072f42"
+}
