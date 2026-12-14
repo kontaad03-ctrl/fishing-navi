@@ -1,7 +1,7 @@
-const CACHE = 'fishing-navi-v1';
+const CACHE = 'fishing-navi-v2';
 const SHELL = ['./', './index.html', './app.js', './style.css', './manifest.json',
   './icons/icon.svg',
-  './data/ports.json', './data/tide-stations.json', './data/detail.json'];
+  './data/ports.json', './data/tide-stations.json', './data/detail.json', './data/catch-data.json'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));
 });
@@ -21,7 +21,7 @@ self.addEventListener('fetch', e => {
       return hit || net;
     }));
   } else {
-    // External APIs (Open-Meteo / tide736): network-first, fall back to cache
+    // External APIs (Open-Meteo / OSRM / tide736): network-first, fall back to cache
     e.respondWith(fetch(e.request).then(res => {
       if (res.ok) { const copy = res.clone(); caches.open(CACHE).then(c => c.put(e.request, copy)); }
       return res;

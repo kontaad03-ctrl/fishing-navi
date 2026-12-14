@@ -1,6 +1,6 @@
 {
-  "background_color": "#072f42",
-  "description": "全国の漁港から、範囲を指定して今日のおすすめトップ3を理由付きで出す釣行判断PWA",
+  "background_color": "#f7f9fa",
+  "description": "起点から200km以内の海を方面ランキングで比べ、快適さ・釣果期待・移動負担で行き先を決める釣行判断PWA",
   "display": "standalone",
   "icons": [
     {
@@ -22,5 +22,5 @@
   "scope": "./",
   "short_name": "フィッシングナビ",
   "start_url": "./index.html",
-  "theme_color": "#072f42"
+  "theme_color": "#0b4f6c"
 }

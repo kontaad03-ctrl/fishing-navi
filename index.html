@@ -4,108 +4,107 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>フィッシングナビ</title>
-<meta name="description" content="全国の漁港から、範囲を指定して今日のおすすめトップ3を理由付きで出す釣行判断アプリ">
+<meta name="description" content="起点から200km以内の海を方面ランキングで比べ、快適さ・釣果期待・移動負担で行き先を決める釣行判断PWA">
 <link rel="manifest" href="manifest.json">
-<meta name="theme-color" content="#072f42">
+<meta name="theme-color" content="#0b4f6c">
 <link rel="icon" href="icons/icon.svg">
 <link rel="apple-touch-icon" href="icons/icon.svg">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <header id="appbar">
   <div class="appbar-row">
-    <h1>🎣 フィッシングナビ</h1>
+    <h1>フィッシングナビ</h1>
     <button id="installBtn" class="chip-btn hidden">ホーム画面に追加</button>
     <button id="refreshBtn" class="chip-btn" aria-label="再計算">↻ 更新</button>
   </div>
-  <div id="offlineBanner" class="offline hidden">オフラインです。前回の結果を表示しています。</div>
+  <div id="offlineBanner" class="offline hidden">オフラインです。取得済みの情報で表示しています。</div>
 </header>
 
 <main id="main">
-  <!-- 今日タブ -->
-  <section id="tab-today" class="tab active">
-    <div class="scope-card">
-      <div>
-        <div class="scope-q">どの辺に行く？</div>
-        <div id="scopeLabel" class="scope-label">青森県</div>
+  <section id="tab-home" class="tab active">
+    <div class="origin-row">
+      <div class="origin-text">
+        <div class="origin-q" id="originTitle">大館市から、どっち方面の海へ？</div>
+        <div class="origin-sub" id="originSub">起点を変更できます</div>
       </div>
-      <button id="scopeBtn" class="primary-btn">範囲を変える</button>
+      <button id="originBtn" class="primary-btn">起点を変える</button>
     </div>
-    <div id="dateStrip" class="date-strip" role="tablist" aria-label="日付"></div>
-    <div id="safetyBanner"></div>
-    <div id="rankingArea"><div class="loading">漁港データを読み込み中…</div></div>
-    <div id="portDetail"></div>
+
+    <div class="control-block">
+      <div class="control-label">条件</div>
+      <div class="chips" id="modeChips">
+        <button data-mode="all">すべて</button>
+        <button data-mode="shore">陸っぱり専用</button>
+        <button data-mode="boat">船</button>
+      </div>
+      <div class="chips" id="capChips">
+        <button data-cap="60">移動1時間以内</button>
+        <button data-cap="120">2時間以内</button>
+        <button data-cap="180">3時間以内</button>
+        <button data-cap="">上限なし</button>
+      </div>
+    </div>
+
+    <div class="control-block">
+      <div class="control-label">狙いたい魚種（指定なしでも使えます）</div>
+      <div class="chips" id="speciesChips"></div>
+    </div>
+
+    <div id="catchAgeBanner"></div>
+    <div id="directionArea"><div class="loading">漁港・釣果データを読み込み中…</div></div>
+    <div id="portArea"></div>
+
+    <h2 class="section-title">7日分の方面カレンダー</h2>
+    <div id="calendarArea"><div class="loading">計算中…</div></div>
+
+    <details class="notes">
+      <summary>評価方法・出典・注意書き</summary>
+      <div id="methodNotes"></div>
+    </details>
+  </section>
+
+  <section id="tab-other" class="tab">
+    <h2 class="section-title">釣行記録</h2>
+    <form id="recordForm" class="card">
+      <label>場所（必須）<input id="recPlace" required placeholder="例：小湊漁港"></label>
+      <label>魚種（必須）<input id="recSpecies" required placeholder="例：メバル"></label>
+      <label>日付<input id="recDate" type="date"></label>
+      <label>匹数<input id="recCount" type="number" min="0" inputmode="numeric"></label>
+      <label>最大サイズ(cm)<input id="recSize" type="number" min="0" step="0.1" inputmode="decimal"></label>
+      <label>メモ<textarea id="recMemo" rows="2"></textarea></label>
+      <button type="submit" class="primary-btn wide">記録する</button>
+    </form>
+    <div id="recordList"></div>
+    <h2 class="section-title">持ち物チェックリスト</h2>
+    <div id="checklist" class="card"></div>
+    <button id="checkReset" class="ghost-btn wide">チェックをリセット</button>
     <details class="notes">
       <summary>出典・注意書き</summary>
       <div id="sourceNotes"></div>
     </details>
   </section>
-
-  <!-- 潮・天気タブ -->
-  <section id="tab-tide" class="tab">
-    <div id="dateStrip2" class="date-strip"></div>
-    <div id="tideArea"><div class="loading">港を選ぶと潮汐・天気を表示します</div></div>
-  </section>
-
-  <!-- 釣り場・釣果タブ -->
-  <section id="tab-spots" class="tab">
-    <div id="spotsArea"></div>
-  </section>
-
-  <!-- 記録タブ -->
-  <section id="tab-records" class="tab">
-    <h2>釣行記録</h2>
-    <form id="recordForm" class="card">
-      <label>場所（必須）<input id="recPlace" required placeholder="例：小湊漁港"></label>
-      <label>魚種（必須）<input id="recSpecies" required placeholder="例：メバル"></label>
-      <button type="button" id="recMoreBtn" class="ghost-btn">詳しく入力する</button>
-      <div id="recMore" class="hidden">
-        <label>日付<input id="recDate" type="date"></label>
-        <label>匹数<input id="recCount" type="number" min="0" inputmode="numeric"></label>
-        <label>最大サイズ(cm)<input id="recSize" type="number" min="0" step="0.1" inputmode="decimal"></label>
-        <label>釣り方<input id="recMethod" placeholder="例：穴釣り・ブラクリ"></label>
-        <label>メモ<textarea id="recMemo" rows="2"></textarea></label>
-      </div>
-      <button type="submit" class="primary-btn wide">記録する</button>
-    </form>
-    <div id="recordAnalysis"></div>
-    <div id="recordList"></div>
-    <h2>持ち物チェックリスト</h2>
-    <div id="checklist" class="card"></div>
-  </section>
 </main>
 
 <nav id="bottomNav">
-  <button data-tab="today" class="active">今日</button>
-  <button data-tab="tide">潮・天気</button>
-  <button data-tab="spots">釣り場・釣果</button>
-  <button data-tab="records">記録</button>
+  <button data-tab="home" class="active">方面ランキング</button>
+  <button data-tab="other">その他</button>
 </nav>
 
-<!-- 範囲選択シート -->
-<div id="scopeSheet" class="sheet hidden" role="dialog" aria-modal="true" aria-label="範囲を選ぶ">
+<div id="originSheet" class="sheet hidden" role="dialog" aria-modal="true" aria-label="起点を選ぶ">
   <div class="sheet-inner">
-    <div class="sheet-head"><h2>どの辺に行く？</h2><button id="scopeClose" class="chip-btn">閉じる</button></div>
+    <div class="sheet-head"><h2>起点を選ぶ</h2><button id="originClose" class="chip-btn">閉じる</button></div>
     <div class="sheet-body">
-      <h3>地方 → 都道府県（全国）</h3>
-      <div id="regionChips" class="chips"></div>
-      <div id="prefChips" class="chips"></div>
-      <h3>現在地から</h3>
-      <div class="chips" id="radiusChips">
-        <button data-radius="10">10km以内</button>
-        <button data-radius="30">30km以内</button>
-        <button data-radius="50">50km以内</button>
-        <button data-radius="100">100km以内</button>
-      </div>
-      <p class="hint" id="geoHint">現在地を使う場合は位置情報の許可が必要です。</p>
-      <h3>港名・市町村で検索して、その周辺</h3>
-      <input id="portSearch" type="search" placeholder="例：小湊、平内、こみなと" autocomplete="off">
-      <div id="searchResults"></div>
-      <h3>お気に入り</h3>
-      <button id="favScopeBtn" class="ghost-btn wide">お気に入りの港だけ比べる</button>
+      <button id="geoBtn" class="primary-btn wide">現在地を使う</button>
+      <p class="hint" id="geoHint">位置情報の許可が必要です。許可されない場合は現在の起点のままです。</p>
+      <h3>市町村で検索</h3>
+      <input id="muniSearch" type="search" placeholder="例：仙台、弘前、長野" autocomplete="off">
+      <div id="muniResults"></div>
+      <h3>デフォルトに戻す</h3>
+      <button id="originReset" class="ghost-btn wide">大館市に戻す</button>
     </div>
   </div>
 </div>

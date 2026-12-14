@@ -1,10 +1,12 @@
 'use strict';
-/* フィッシングナビ PWA
+/* フィッシングナビ PWA（方面ランキング版）
    データ出典:
    - 漁港一覧: 水産庁「漁港一覧」令和8年4月1日現在 / 座標: 国土交通省 国土数値情報 漁港データ C09-06
-   - 天気・風・波・海水温: Open-Meteo (forecast / marine API)
+   - 天気・風・波・海水温: Open-Meteo (forecast / marine API)。市町村検索も Open-Meteo Geocoding
+   - 道路経路: OSRM 公開API (router.project-osrm.org)。取れない場合は直線距離からの推定と明記
    - 潮汐: tide736.net（海上保安庁 書誌第742号 日本沿岸潮汐調和定数表に基づく推算）
-   - 釣果・ルール: data/detail.json 内の各出典（報告日・確認日付き） */
+   - 釣果: data/catch-data.json（スペース版が全国収集したスナップショット。生成日時・出典・報告日付き。
+     静的PWAのため毎朝の自動収集はできず、データは同梱時点のもの） */
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -12,51 +14,14 @@ const store = {
   get(k, d) { try { const v = localStorage.getItem('fn_' + k); return v ? JSON.parse(v) : d; } catch { return d; } },
   set(k, v) { try { localStorage.setItem('fn_' + k, JSON.stringify(v)); } catch {} }
 };
-const REGIONS = {
-  '北海道': ['北海道'],
-  '東北': ['青森県','岩手県','宮城県','秋田県','山形県','福島県'],
-  '関東': ['茨城県','栃木県','群馬県','埼玉県','千葉県','東京都','神奈川県'],
-  '中部': ['新潟県','富山県','石川県','福井県','山梨県','長野県','岐阜県','静岡県','愛知県'],
-  '近畿': ['三重県','滋賀県','京都府','大阪府','兵庫県','奈良県','和歌山県'],
-  '中国': ['鳥取県','島根県','岡山県','広島県','山口県'],
-  '四国': ['徳島県','香川県','愛媛県','高知県'],
-  '九州・沖縄': ['福岡県','佐賀県','長崎県','熊本県','大分県','宮崎県','鹿児島県','沖縄県']
-};
-const INLAND_PREFS = new Set(['滋賀県']); // 内水面（琵琶湖）: 海の潮汐を表示しない
-let PORTS = [], PREFS = [], STATIONS = [], DETAIL = null;
-let scope = store.get('scope', {kind: 'pref', pref: '青森県', label: '青森県'});
-let favorites = new Set(store.get('favorites', []));
-let selectedDate = todayStr();
-let selectedPort = null;
-let lastRanking = store.get('lastRanking', null);
-let rankingSeq = 0;
-
-function todayStr(offset = 0) {
-  const d = new Date(); d.setDate(d.getDate() + offset);
-  return d.toISOString().slice(0, 10) === fmtDate(d) ? fmtDate(d) : fmtDate(d);
-}
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 function fmtDate(d) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
+function todayStr(offset = 0) { const d = new Date(); d.setDate(d.getDate() + offset); return fmtDate(d); }
 function dateLabel(ds) {
   const d = new Date(ds + 'T00:00:00');
   return `${d.getMonth() + 1}/${d.getDate()}(${'日月火水木金土'[d.getDay()]})`;
-}
-function moonAge(ds) {
-  const synodic = 29.53058867;
-  const known = Date.UTC(2000, 0, 6, 18, 14);
-  const t = new Date(ds + 'T12:00:00+09:00').getTime();
-  let age = ((t - known) / 86400000) % synodic;
-  if (age < 0) age += synodic;
-  return age;
-}
-function tideNameApprox(ds) {
-  const r = Math.round(moonAge(ds) + 0.4) % 30; // 月齢の目安（実際の潮名は潮汐点データ優先）
-  if (r <= 2 || (r >= 14 && r <= 17)) return '大潮';
-  if ((r >= 6 && r <= 8) || (r >= 21 && r <= 23)) return '小潮';
-  if (r === 9 || r === 24) return '長潮';
-  if (r === 10 || r === 25) return '若潮';
-  return '中潮';
 }
 function haversine(lat1, lon1, lat2, lon2) {
   const R = 6371, rad = x => x * Math.PI / 180;
@@ -64,8 +29,120 @@ function haversine(lat1, lon1, lat2, lon2) {
   const a = Math.sin(dLat / 2) ** 2 + Math.cos(rad(lat1)) * Math.cos(rad(lat2)) * Math.sin(dLon / 2) ** 2;
   return 2 * R * Math.asin(Math.sqrt(a));
 }
+function bearingArrow(lat1, lon1, lat2, lon2) {
+  const rad = x => x * Math.PI / 180;
+  const y = Math.sin(rad(lon2 - lon1)) * Math.cos(rad(lat2));
+  const x = Math.cos(rad(lat1)) * Math.sin(rad(lat2)) - Math.sin(rad(lat1)) * Math.cos(rad(lat2)) * Math.cos(rad(lon2 - lon1));
+  const deg = (Math.atan2(y, x) * 180 / Math.PI + 360) % 360;
+  const dirs = [['↑','北'],['↗','北東'],['→','東'],['↘','南東'],['↓','南'],['↙','南西'],['←','西'],['↖','北西']];
+  return dirs[Math.round(deg / 45) % 8];
+}
+
+/* 海域（方面）定義: 中心座標と対象都道府県で漁港を割り当てる。
+   group: ferry判定用（hokkaido / okinawa / islands は本州・四国・九州と地続きでない） */
+const REGION_DEFS = {
+  'west':            {prefs:['秋田県'], center:[40.05,139.90]},
+  'northwest':       {prefs:['青森県'], center:[40.85,140.05]},
+  'mutsu':           {prefs:['青森県'], center:[40.90,140.90]},
+  'shimokita':       {prefs:['青森県'], center:[41.25,141.00]},
+  'pacific':         {prefs:['青森県','岩手県'], center:[40.60,141.60]},
+  'expedition':      {prefs:['岩手県'], center:[39.20,141.95]},
+  'hokkaido-north':  {prefs:['北海道'], center:[44.60,142.60], group:'hokkaido'},
+  'hokkaido-east':   {prefs:['北海道'], center:[42.90,144.60], group:'hokkaido'},
+  'hokkaido-pacific':{prefs:['北海道'], center:[42.45,141.20], group:'hokkaido'},
+  'hokkaido-south':  {prefs:['北海道'], center:[41.80,140.40], group:'hokkaido'},
+  'hokkaido-sea':    {prefs:['北海道'], center:[43.30,140.60], group:'hokkaido'},
+  'akita-south':     {prefs:['秋田県'], center:[39.45,140.00]},
+  'yamagata':        {prefs:['山形県'], center:[38.85,139.85]},
+  'miyagi-north':    {prefs:['宮城県'], center:[38.65,141.45]},
+  'miyagi-sendai':   {prefs:['宮城県'], center:[38.25,141.10]},
+  'fukushima':       {prefs:['福島県'], center:[37.30,141.05]},
+  'ibaraki':         {prefs:['茨城県'], center:[36.20,140.65]},
+  'chiba-outer':     {prefs:['千葉県'], center:[35.15,140.35]},
+  'chiba-bay':       {prefs:['千葉県'], center:[35.35,139.90]},
+  'tokyo-bay':       {prefs:['東京都','神奈川県','千葉県'], center:[35.45,139.75]},
+  'sagami':          {prefs:['神奈川県'], center:[35.20,139.35]},
+  'izu':             {prefs:['静岡県'], center:[34.85,138.95]},
+  'suruga':          {prefs:['静岡県'], center:[35.00,138.50]},
+  'enshu':           {prefs:['静岡県'], center:[34.70,137.80]},
+  'ise-bay':         {prefs:['愛知県','三重県'], center:[34.85,136.90]},
+  'mie-south':       {prefs:['三重県'], center:[34.10,136.20]},
+  'kii-south':       {prefs:['和歌山県'], center:[33.65,135.70]},
+  'kii-east':        {prefs:['和歌山県'], center:[34.15,135.15]},
+  'osaka-bay':       {prefs:['大阪府','兵庫県'], center:[34.55,135.25]},
+  'harima':          {prefs:['兵庫県','香川県'], center:[34.55,134.60]},
+  'tokushima':       {prefs:['徳島県'], center:[33.95,134.60]},
+  'setouchi-central':{prefs:['岡山県','広島県','香川県','愛媛県'], center:[34.30,133.20]},
+  'setouchi-west':   {prefs:['広島県','山口県','大分県'], center:[33.95,132.00]},
+  'ehime-west':      {prefs:['愛媛県'], center:[33.30,132.30]},
+  'kochi':           {prefs:['高知県'], center:[33.45,133.60]},
+  'niigata':         {prefs:['新潟県'], center:[37.85,139.05]},
+  'toyama':          {prefs:['富山県'], center:[36.85,137.20]},
+  'ishikawa':        {prefs:['石川県'], center:[37.30,136.90]},
+  'fukui':           {prefs:['福井県'], center:[35.65,135.85]},
+  'kyoto-sea':       {prefs:['京都府','兵庫県'], center:[35.60,135.10]},
+  'tottori':         {prefs:['鳥取県'], center:[35.50,133.60]},
+  'shimane':         {prefs:['島根県'], center:[35.20,132.40]},
+  'yamaguchi-sea':   {prefs:['山口県'], center:[34.35,131.10]},
+  'genkai':          {prefs:['福岡県','佐賀県'], center:[33.85,130.40]},
+  'ariake':          {prefs:['佐賀県','長崎県','熊本県','福岡県'], center:[32.95,130.35]},
+  'amakusa':         {prefs:['熊本県'], center:[32.45,130.20]},
+  'nagasaki':        {prefs:['長崎県'], center:[32.85,129.75]},
+  'oita-pacific':    {prefs:['大分県'], center:[32.95,131.90]},
+  'miyazaki':        {prefs:['宮崎県'], center:[32.35,131.65]},
+  'kagoshima':       {prefs:['鹿児島県'], center:[31.35,130.60]},
+  'kagoshima-islands':{prefs:['鹿児島県'], center:[29.20,129.80], group:'islands'},
+  'okinawa':         {prefs:['沖縄県'], center:[26.50,127.90], group:'okinawa'}
+};
+const SPECIES = [
+  ['none','指定なし',null],
+  ['ainame','アイナメ',/アイナメ/],
+  ['soi-mebaru','ソイ・メバル',/ソイ|メバル|カサゴ/],
+  ['aji','アジ',/アジ/],
+  ['madai','マダイ',/マダイ|真鯛/],
+  ['kurodai','クロダイ',/クロダイ|チヌ|黒鯛/],
+  ['hirame','ヒラメ',/ヒラメ/],
+  ['seabass','シーバス',/シーバス|スズキ|フッコ|セイゴ/],
+  ['ika','イカ',/イカ/],
+  ['karei','カレイ',/カレイ/],
+  ['aomono','青物',/ブリ|イナダ|ワラサ|サワラ|サゴシ|カンパチ|ヒラマサ|マグロ|カツオ|シイラ/]
+];
+const DEFAULT_ORIGIN = {kind:'muni', label:'大館市', pref:'秋田県', lat:40.27178, lng:140.55756};
+let PORTS = [], STATIONS = [], DETAIL = null, CATCH = null;
+let origin = store.get('origin2', DEFAULT_ORIGIN);
+let prefs = store.get('guidePrefs', {mode:'all', capMin:null});
+let speciesId = store.get('species', 'none');
+let selectedDate = todayStr();
+let favorites = new Set(store.get('favorites', []));
+let lastDirections = null; // 計算結果キャッシュ（方面カード描画・カレンダー用）
+let computeSeq = 0;
+let openRegionId = null;
+
+function originGroup(o) {
+  if (o.lat > 41.6 || (o.lat > 41.3 && o.lng > 140.9)) return 'hokkaido';
+  if (o.lat < 28.5 && o.lng < 131) return 'okinawa';
+  return 'main';
+}
+function ferryRequired(regionId) {
+  const g = REGION_DEFS[regionId]?.group || 'main';
+  const og = originGroup(origin);
+  if (g === og) return false;
+  return g !== 'main' || og !== 'main';
+}
+function assignRegion(port) {
+  let best = null, bestD = 1e9;
+  for (const [id, def] of Object.entries(REGION_DEFS)) {
+    if (!def.prefs.includes(port.pref)) continue;
+    const d = haversine(port.lat, port.lon, def.center[0], def.center[1]);
+    if (d < bestD) { bestD = d; best = id; }
+  }
+  return best;
+}
+function researchedArea(port) {
+  if (!DETAIL) return null;
+  return DETAIL.researched_areas.find(a => a.pref === port.pref && a.munis.includes(port.muni)) || null;
+}
 function nearestStation(port) {
-  if (INLAND_PREFS.has(port.pref)) return null;
   let best = null, bestD = 1e9;
   for (const s of STATIONS) {
     const d = haversine(port.lat, port.lon, s.lat, s.lon);
@@ -73,628 +150,686 @@ function nearestStation(port) {
   }
   return best ? {...best, distKm: bestD} : null;
 }
-function researchedArea(port) {
-  if (!DETAIL) return null;
-  return DETAIL.researched_areas.find(a => a.pref === port.pref && a.munis.includes(port.muni)) || null;
-}
-function latestCatchDate(area) {
-  const dates = DETAIL.catches.filter(c => c.area === area).map(c => c.date).sort();
-  return dates.length ? dates[dates.length - 1] : null;
-}
 
-/* ---------- データ取得（キャッシュ付き） ---------- */
+/* ---------- 外部API（キャッシュ付き） ---------- */
 async function fetchJson(url, cacheKey, ttlMs) {
   if (cacheKey) {
     const hit = store.get('cache_' + cacheKey, null);
-    if (hit && Date.now() - hit.at < ttlMs) return {data: hit.data, at: hit.at, cached: true};
+    if (hit && Date.now() - hit.at < ttlMs) return hit.data;
   }
   const res = await fetch(url);
   if (!res.ok) throw new Error('HTTP ' + res.status);
   const data = await res.json();
-  const at = Date.now();
-  if (cacheKey) store.set('cache_' + cacheKey, {at, data});
-  return {data, at, cached: false};
+  if (cacheKey) store.set('cache_' + cacheKey, {at: Date.now(), data});
+  return data;
 }
 const OM_TTL = 3 * 3600 * 1000;
-async function fetchConditions(ports) {
-  // Open-Meteo を13地点ずつの並列バッチで取得（100km範囲でも重くならないよう）
-  const results = new Map();
-  const batches = [];
-  for (let i = 0; i < ports.length; i += 13) batches.push(ports.slice(i, i + 13));
-  await Promise.all(batches.map(async batch => {
+// points: [{key, lat, lon}] → Map key -> {days: Map date -> {wind,gust,wave,precip,temp,sst,code}}
+async function fetchWeather(points) {
+  const out = new Map();
+  for (let i = 0; i < points.length; i += 13) {
+    const batch = points.slice(i, i + 13);
     const lats = batch.map(p => p.lat.toFixed(3)).join(',');
     const lons = batch.map(p => p.lon.toFixed(3)).join(',');
-    const keyBase = batch.map(p => p.code).join('-') + '_' + todayStr();
-    // 日別集計だけ取得（時間別14日分は重いため）。風は日最大、波は日最大、海水温は日平均
+    const keyBase = batch.map(p => p.key).join('-') + '_' + todayStr();
     const fcUrl = `https://api.open-meteo.com/v1/forecast?latitude=${lats}&longitude=${lons}` +
-      `&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,` +
-      `wind_speed_10m_max,wind_gusts_10m_max,wind_direction_10m_dominant,sunrise,sunset` +
-      `&forecast_days=14&timezone=Asia%2FTokyo&wind_speed_unit=ms`;
+      `&hourly=temperature_2m,precipitation_probability,weather_code,wind_speed_10m,wind_gusts_10m` +
+      `&forecast_days=7&timezone=Asia%2FTokyo&wind_speed_unit=ms`;
     const marUrl = `https://marine-api.open-meteo.com/v1/marine?latitude=${lats}&longitude=${lons}` +
-      `&daily=wave_height_max,wave_direction_dominant,sea_surface_temperature_max,sea_surface_temperature_min` +
-      `&forecast_days=14&timezone=Asia%2FTokyo`;
-    let fc = null, mar = null, at = null;
-    try { const r = await fetchJson(fcUrl, 'fc_' + keyBase, OM_TTL); fc = r.data; at = r.at; } catch {}
-    try { const r = await fetchJson(marUrl, 'mar_' + keyBase, OM_TTL); mar = r.data; at = Math.max(at || 0, r.at); } catch {}
+      `&hourly=wave_height,sea_surface_temperature&forecast_days=7&timezone=Asia%2FTokyo`;
+    let fc = null, mar = null;
+    try { fc = await fetchJson(fcUrl, 'wfc_' + keyBase, OM_TTL); } catch {}
+    try { mar = await fetchJson(marUrl, 'wmar_' + keyBase, OM_TTL); } catch {}
     const fcArr = Array.isArray(fc) ? fc : (fc ? [fc] : []);
     const marArr = Array.isArray(mar) ? mar : (mar ? [mar] : []);
-    batch.forEach((p, i) => results.set(p.code, {fc: fcArr[i] || null, mar: marArr[i] || null, at}));
-  }));
-  return results;
-}
-async function fetchTide(station) {
-  if (!station) return null;
-  // 選択日を含む7日分だけ取得（30日分は重いため）。キャッシュに選択日があれば再利用
-  const offset = Math.round((new Date(selectedDate) - new Date(todayStr())) / 86400000);
-  const start = offset >= 7 ? selectedDate : todayStr();
-  const [y, m, d] = start.split('-').map(Number);
-  const url = `https://tide736.net/api/get_tide.php?pc=${station.pc}&hc=${station.hc}` +
-    `&yr=${y}&mn=${m}&dy=${d}&rg=week`;
-  try {
-    const r = await fetchJson(url, `tide_${station.pc}_${station.hc}_${start}`, 24 * 3600 * 1000);
-    return {chart: r.data?.tide?.chart || null, at: r.at};
-  } catch { return null; }
-}
-function summarizeDay(cond, ds) {
-  // Open-Meteo 日別集計から選択日を取り出す（風・波は日最大、海水温・気温は最大最小の平均）
-  const out = {windAvg: null, windMax: null, gustMax: null, windDir: null, precip: null,
-    temp: null, waveMax: null, waveAvg: null, sst: null, sunrise: null, sunset: null, code: null};
-  const fd = cond?.fc?.daily;
-  if (fd?.time) {
-    const i = fd.time.indexOf(ds);
-    if (i >= 0) {
-      out.windMax = fd.wind_speed_10m_max?.[i] ?? null;
-      out.windAvg = out.windMax; // 表示・評価は日最大風速で統一
-      out.gustMax = fd.wind_gusts_10m_max?.[i] ?? null;
-      out.windDir = fd.wind_direction_10m_dominant?.[i] ?? null;
-      out.precip = fd.precipitation_probability_max?.[i] ?? null;
-      const tmax = fd.temperature_2m_max?.[i], tmin = fd.temperature_2m_min?.[i];
-      out.temp = (tmax != null && tmin != null) ? (tmax + tmin) / 2 : (tmax ?? tmin ?? null);
-      out.code = fd.weather_code?.[i] ?? null;
-      out.sunrise = fd.sunrise?.[i]?.slice(11, 16) || null;
-      out.sunset = fd.sunset?.[i]?.slice(11, 16) || null;
-    }
+    batch.forEach((p, j) => out.set(p.key, summarizeHourly(fcArr[j], marArr[j])));
   }
-  const md = cond?.mar?.daily;
-  if (md?.time) {
-    const i = md.time.indexOf(ds);
-    if (i >= 0) {
-      out.waveMax = md.wave_height_max?.[i] ?? null;
-      const smax = md.sea_surface_temperature_max?.[i], smin = md.sea_surface_temperature_min?.[i];
-      out.sst = (smax != null && smin != null) ? (smax + smin) / 2 : (smax ?? smin ?? null);
+  return out;
+}
+function summarizeHourly(fc, mar) {
+  // まずめ前後（4〜9時・15〜20時）の時間別値で日ごとに集計する
+  const days = new Map();
+  const get = ds => {
+    if (!days.has(ds)) days.set(ds, {winds:[], gust:null, wave:null, precip:null, temps:[], ssts:[], code:null});
+    return days.get(ds);
+  };
+  const fh = fc?.hourly;
+  if (fh?.time) fh.time.forEach((t, i) => {
+    const h = +t.slice(11, 13);
+    if (!((h >= 4 && h <= 9) || (h >= 15 && h <= 20))) return;
+    const d = get(t.slice(0, 10));
+    if (fh.wind_speed_10m?.[i] != null) d.winds.push(fh.wind_speed_10m[i]);
+    if (fh.wind_gusts_10m?.[i] != null) d.gust = Math.max(d.gust ?? 0, fh.wind_gusts_10m[i]);
+    if (fh.precipitation_probability?.[i] != null) d.precip = Math.max(d.precip ?? 0, fh.precipitation_probability[i]);
+    if (fh.temperature_2m?.[i] != null) d.temps.push(fh.temperature_2m[i]);
+    if (d.code == null && fh.weather_code?.[i] != null) d.code = fh.weather_code[i];
+  });
+  const mh = mar?.hourly;
+  if (mh?.time) mh.time.forEach((t, i) => {
+    const h = +t.slice(11, 13);
+    if (!((h >= 4 && h <= 9) || (h >= 15 && h <= 20))) return;
+    const d = get(t.slice(0, 10));
+    if (mh.wave_height?.[i] != null) d.wave = Math.max(d.wave ?? 0, mh.wave_height[i]);
+    if (mh.sea_surface_temperature?.[i] != null) d.ssts.push(mh.sea_surface_temperature[i]);
+  });
+  const avg = a => a.length ? a.reduce((s, v) => s + v, 0) / a.length : null;
+  const result = new Map();
+  for (const [ds, d] of days) {
+    result.set(ds, {
+      wind: avg(d.winds), gust: d.gust, wave: d.wave, precip: d.precip,
+      temp: avg(d.temps), sst: avg(d.ssts), code: d.code
+    });
+  }
+  return result;
+}
+// OSRM table: origin -> destinations [{key,lat,lon}] → Map key -> {km, min, routed}
+async function fetchRoutes(dests) {
+  const out = new Map();
+  const coords = [`${origin.lng},${origin.lat}`, ...dests.map(d => `${d.lon},${d.lat}`)].join(';');
+  const url = `https://router.project-osrm.org/table/v1/driving/${coords}?sources=0&annotations=distance,duration`;
+  try {
+    const data = await fetchJson(url, 'osrm_' + origin.lat.toFixed(3) + '_' + origin.lng.toFixed(3) + '_' + dests.map(d => d.key).join('-'), 7 * 24 * 3600 * 1000);
+    dests.forEach((d, i) => {
+      const dist = data.distances?.[0]?.[i + 1];
+      const dur = data.durations?.[0]?.[i + 1];
+      if (dist != null && dur != null) out.set(d.key, {km: dist / 1000, min: dur / 60, routed: true});
+    });
+  } catch {}
+  for (const d of dests) {
+    if (!out.has(d.key)) {
+      const straight = haversine(origin.lat, origin.lng, d.lat, d.lon);
+      const km = straight * 1.35;
+      out.set(d.key, {km, min: km / 45 * 60, routed: false});
     }
   }
   return out;
 }
-function tideDay(tide, ds) {
-  const day = tide?.chart?.[ds];
-  if (!day) return null;
-  const cms = (day.tide || []).map(t => t.cm);
-  const range = cms.length ? Math.max(...cms) - Math.min(...cms) : null;
-  // まずめ前後（日の出・日の入り±1時間）の潮位変化量
-  const moveAround = hm => {
-    if (!hm || !day.tide?.length) return null;
-    const mins = t => +t.slice(0, 2) * 60 + +t.slice(3, 5);
-    const c = mins(hm);
-    const near = day.tide.filter(t => Math.abs(mins(t.time) - c) <= 70).map(t => t.cm);
-    return near.length > 1 ? Math.max(...near) - Math.min(...near) : null;
-  };
-  return {
-    title: day.moon?.title || tideNameApprox(ds),
-    moonAge: day.moon?.age ? +day.moon.age : moonAge(ds),
-    sunrise: day.sun?.rise, sunset: day.sun?.set,
-    flood: day.flood || [], edd: day.edd || [], range,
-    moveMorning: moveAround(day.sun?.rise), moveEvening: moveAround(day.sun?.set),
-    hourly: day.tide || []
-  };
-}
 
 /* ---------- スコアリング ---------- */
-const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
-function scorePort(port, sum, td, distKm, area) {
-  const parts = [];
-  const add = (label, pts, max, note) => parts.push({label, pts: Math.round(pts * 10) / 10, max, note});
-  // 風 25点
-  if (sum.windAvg != null) {
-    let p = 25 * clamp(1 - (sum.windAvg - 3) / 9, 0, 1); // 日最大風速で評価
-    if (sum.gustMax != null && sum.gustMax > 14) p -= Math.min(6, (sum.gustMax - 14) * 0.8);
-    add('風', clamp(p, 0, 25), 25, `日最大${sum.windAvg.toFixed(1)}m/s・突風${sum.gustMax?.toFixed(1) ?? '—'}m/s`);
-  } else add('風', 0, 25, '未取得');
-  // 波 20点
-  if (sum.waveMax != null) add('波', 20 * clamp(1 - (sum.waveMax - 0.3) / 1.9, 0, 1), 20, `最大${sum.waveMax.toFixed(1)}m`);
-  else add('波', 0, 20, '未取得');
-  // 潮の動き 15点（潮位差。内水面・未取得は0点で明記）
-  if (td?.range != null) add('潮の動き', 15 * clamp(Math.log10(td.range + 1) / Math.log10(301), 0, 1), 15, `${td.title}・潮位差約${Math.round(td.range)}cm`);
-  else add('潮の動き', 0, 15, INLAND_PREFS.has(port.pref) ? '内水面のため対象外' : '未取得');
-  // まずめ時合 15点（日の出・日の入り前後の潮位変化）
-  const moves = [td?.moveMorning, td?.moveEvening].filter(v => v != null);
-  if (moves.length) {
-    const best = Math.max(...moves);
-    add('まずめ時合', 15 * clamp(best / 45, 0, 1), 15,
-      `朝まずめ潮位変化${td.moveMorning != null ? Math.round(td.moveMorning) + 'cm' : '—'}／夕まずめ${td.moveEvening != null ? Math.round(td.moveEvening) + 'cm' : '—'}`);
-  } else add('まずめ時合', 0, 15, '未取得');
-  // 近さ 10点（範囲の中心／現在地から）
-  if (distKm != null) add('近さ', 10 * clamp(1 - distKm / 110, 0, 1), 10, `直線約${distKm.toFixed(0)}km`);
-  else add('近さ', 5, 10, '基準点なし');
-  // 海水温 5点（取得できていること＋極端な低温でないこと。魚種別の適温は断定しない）
-  if (sum.sst != null) add('海水温', sum.sst >= 8 ? 5 : 5 * clamp(sum.sst / 8, 0, 1), 5, `${sum.sst.toFixed(1)}℃`);
-  else add('海水温', 0, 5, '未取得');
-  // 釣果の新しさ 10点（調査済みエリアのみ。未調査港は条件のみ評価として分ける）
-  let catchNote = '条件のみ・釣果未調査';
-  if (area) {
-    const latest = latestCatchDate(area.area);
-    if (latest) {
-      const days = Math.max(0, (new Date(selectedDate) - new Date(latest)) / 86400000);
-      add('釣果の新しさ', 10 * clamp(1 - days / 45, 0, 1), 10, `${area.area}直近報告 ${latest}`);
-      catchNote = `${area.area}の釣果調査済み（直近 ${latest}）`;
-    } else {
-      add('釣果の新しさ', 0, 10, `${area.area}の直近釣果は確認できず`);
-      catchNote = `${area.area}調査済みだが直近釣果なし`;
-    }
+function comfortScore(day) {
+  if (!day || (day.wind == null && day.wave == null)) return {score: 50, danger: false, unknown: true};
+  let s = 100;
+  if (day.wind != null) s -= Math.max(0, day.wind - 3) * 6;
+  if (day.gust != null) s -= Math.max(0, day.gust - 10) * 3;
+  if (day.wave != null) s -= Math.max(0, day.wave - 0.3) * 25;
+  if (day.precip != null) s -= day.precip * 0.15;
+  if (day.temp != null && day.temp < 0) s -= 5;
+  if (day.temp != null && day.temp > 30) s -= 5;
+  const danger = (day.gust != null && day.gust >= 15) || (day.wind != null && day.wind >= 12) ||
+                 (day.wave != null && day.wave >= 2.5);
+  return {score: Math.round(clamp(s, 0, 100)), danger, unknown: false};
+}
+function catchReportsFor(regionId) {
+  if (!CATCH) return [];
+  const sp = SPECIES.find(s => s[0] === speciesId);
+  const today = new Date(todayStr() + 'T00:00:00');
+  return CATCH.reports
+    .filter(r => r[0] === regionId)
+    .map(r => ({
+      regionId: r[0], date: r[1], species: r[2], kind: r[3], area: r[4], detail: r[5],
+      sourceName: r[6], sourceUrl: r[7], reliability: r[8] ?? 0.5, reliabilityLabel: r[9] || '',
+      ageDays: Math.round((today - new Date(r[1] + 'T00:00:00')) / 86400000)
+    }))
+    .filter(r => r.ageDays >= 0 && r.ageDays <= 30)
+    .filter(r => prefs.mode === 'all' || r.kind === prefs.mode)
+    .filter(r => !sp[2] || sp[2].test(r.species || ''));
+}
+function catchScore(regionId) {
+  const reports = catchReportsFor(regionId);
+  const region = CATCH?.regions.find(r => r.id === regionId);
+  if (!reports.length) {
+    return {
+      score: 40, reports, unconfirmed: true,
+      label: speciesId === 'none' ? '釣果未確認（30日以内）' : 'この魚種の釣果未確認（30日以内）',
+      collectedCount: region?.collectedCount ?? 0
+    };
   }
-  let total = parts.reduce((a, p) => a + p.pts, 0);
-  const cancel = (sum.windAvg != null && sum.windAvg >= 12) || (sum.gustMax != null && sum.gustMax >= 18) ||
-                 (sum.waveMax != null && sum.waveMax >= 2.0);
-  const caution = !cancel && ((sum.windAvg != null && sum.windAvg >= 9) || (sum.waveMax != null && sum.waveMax >= 1.2));
-  if (cancel) total = Math.min(total, 39);
-  const reasons = [];
-  if (cancel) reasons.push('強風・高波のため中止推奨');
-  else if (sum.windAvg != null && sum.windAvg <= 5) reasons.push(`風が弱い（最大${sum.windAvg.toFixed(1)}m/s）`);
-  else if (sum.windAvg != null) reasons.push(`風は最大${sum.windAvg.toFixed(1)}m/s`);
-  if (sum.waveMax != null) reasons.push(sum.waveMax <= 0.6 ? `波が穏やか（最大${sum.waveMax.toFixed(1)}m）` : `波は最大${sum.waveMax.toFixed(1)}m`);
-  if (td) reasons.push(`${td.title}・潮位差約${Math.round(td.range ?? 0)}cm`);
-  if (moves.length && Math.max(...moves) >= 25) {
-    const which = (td.moveEvening ?? 0) > (td.moveMorning ?? 0) ? `夕まずめ（${td.sunset || ''}前後）` : `朝まずめ（${td.sunrise || ''}前後）`;
-    reasons.push(`${which}に潮がよく動く`);
+  // 報告量（信頼度と新しさで重み付け）・新しさ・サイズ/匹数・出典信頼度で差をつける
+  let weighted = 0, relSum = 0, sizeBonus = 0;
+  for (const r of reports) {
+    const decay = Math.exp(-r.ageDays / 14);
+    weighted += r.reliability * decay;
+    relSum += r.reliability;
+    const cm = [...(r.detail || '').matchAll(/(\d+(?:\.\d+)?)\s*cm/g)].map(m => +m[1]);
+    const cnt = [...(r.detail || '').matchAll(/(\d+)\s*(?:匹|枚|尾)/g)].map(m => +m[1]);
+    const b = (cm.length ? Math.min(8, Math.max(...cm) / 8) : 0) +
+              (cnt.length ? Math.min(7, Math.log2(1 + Math.max(...cnt)) * 1.5) : 0);
+    sizeBonus = Math.max(sizeBonus, b * decay);
   }
-  if (sum.sst != null) reasons.push(`海水温${sum.sst.toFixed(1)}℃`);
-  if (area && latestCatchDate(area.area)) reasons.push(`${area.area}の直近釣果あり（${latestCatchDate(area.area)}報告）`);
-  return {total: Math.round(total), parts, cancel, caution, reasons, catchNote};
+  const latestAge = Math.min(...reports.map(r => r.ageDays));
+  const volume = Math.min(25, 8 * Math.log2(1 + weighted));
+  const freshness = 20 * Math.exp(-latestAge / 10);
+  const reliability = 15 * (relSum / reports.length);
+  const score = Math.round(clamp(25 + volume + freshness + sizeBonus + reliability, 5, 97));
+  const latest = reports.slice().sort((a, b) => a.ageDays - b.ageDays)[0];
+  return {score, reports, unconfirmed: false, latest, latestAge, collectedCount: region?.collectedCount ?? 0};
+}
+function travelScore(route) {
+  return Math.round(clamp(100 - route.min / 3, 0, 100));
+}
+function markOf(score) {
+  if (score >= 75) return ['◎', 'mark-good'];
+  if (score >= 55) return ['○', 'mark-mid'];
+  if (score >= 40) return ['△', 'mark-mid'];
+  return ['×', 'mark-bad'];
+}
+function routeLabel(route) {
+  const h = Math.floor(route.min / 60), m = Math.round(route.min % 60);
+  const time = h > 0 ? `約${h}時間${m ? m + '分' : ''}` : `約${m}分`;
+  return route.routed
+    ? `道路約${Math.round(route.km)}km・車で${time}（OSRM経路）`
+    : `推定約${Math.round(route.km)}km・車で${time}（直線距離からの推定）`;
 }
 
-/* ---------- 範囲と候補 ---------- */
-function scopeCandidates() {
-  let list = PORTS.filter(p => p.lat != null);
-  let center = null;
-  if (scope.kind === 'pref') {
-    list = list.filter(p => p.pref === scope.pref);
-    if (list.length) {
-      const med = arr => { const s = [...arr].sort((a, b) => a - b); return s[Math.floor(s.length / 2)]; };
-      center = {lat: med(list.map(p => p.lat)), lon: med(list.map(p => p.lon))};
-    }
-  } else if (scope.kind === 'radius') {
-    center = {lat: scope.lat, lon: scope.lon};
-    list = list.filter(p => haversine(scope.lat, scope.lon, p.lat, p.lon) <= scope.radius);
-  } else if (scope.kind === 'fav') {
-    list = list.filter(p => favorites.has(p.code));
-    if (scope.lat != null) center = {lat: scope.lat, lon: scope.lon};
+/* ---------- 方面ランキング計算 ---------- */
+async function computeDirections() {
+  const seq = ++computeSeq;
+  // 海域ごとに最寄り港を求め、直線320km以内の海域を候補にする
+  const byRegion = new Map();
+  for (const p of PORTS) {
+    if (!p.regionId || !p.lat) continue;
+    const d = haversine(origin.lat, origin.lng, p.lat, p.lon);
+    if (!byRegion.has(p.regionId)) byRegion.set(p.regionId, []);
+    byRegion.get(p.regionId).push({...p, straightKm: d});
   }
-  list = list.map(p => ({...p, distKm: center ? haversine(center.lat, center.lon, p.lat, p.lon) : null}));
-  const totalInScope = list.length;
-  // 性能: 候補が多すぎる場合は中心に近い60港まで絞る（画面に明記）
-  list.sort((a, b) => (a.distKm ?? 0) - (b.distKm ?? 0));
-  const capped = list.length > 60;
-  if (capped) list = list.slice(0, 60);
-  return {list, totalInScope, capped, center};
-}
-
-async function computeRanking() {
-  const seq = ++rankingSeq;
-  const {list, totalInScope, capped} = scopeCandidates();
-  if (!list.length) return {items: [], totalInScope, capped, fetchedAt: null};
-  // 天気・海況と潮汐を同時に取得する
-  const stationOf = new Map();
-  const uniqueStations = new Map();
-  for (const p of list) {
-    const st = nearestStation(p);
-    stationOf.set(p.code, st);
-    if (st) uniqueStations.set(st.pc + '_' + st.hc, st);
+  const candidates = [];
+  for (const [regionId, ports] of byRegion) {
+    ports.sort((a, b) => a.straightKm - b.straightKm);
+    if (ports[0].straightKm <= 340) candidates.push({regionId, ports, nearest: ports[0]});
   }
-  const tideMap = new Map();
-  const stations = [...uniqueStations.values()];
-  const tidePromise = (async () => {
-    for (let i = 0; i < stations.length; i += 8) {
-      await Promise.all(stations.slice(i, i + 8).map(async st => {
-        tideMap.set(st.pc + '_' + st.hc, await fetchTide(st));
-      }));
+  candidates.sort((a, b) => a.nearest.straightKm - b.nearest.straightKm);
+  const top = candidates.slice(0, 14);
+  const [routes, weather] = await Promise.all([
+    fetchRoutes(top.map(c => ({key: c.regionId, lat: c.nearest.lat, lon: c.nearest.lon}))),
+    fetchWeather(top.map(c => ({key: c.regionId, lat: c.nearest.lat, lon: c.nearest.lon})))
+  ]);
+  if (seq !== computeSeq) return null;
+  const entries = top.map(c => {
+    const region = CATCH?.regions.find(r => r.id === c.regionId);
+    const route = routes.get(c.regionId);
+    const ferry = ferryRequired(c.regionId);
+    const catchInfo = catchScore(c.regionId);
+    const days = weather.get(c.regionId) || new Map();
+    const byDate = {};
+    for (let i = 0; i < 7; i++) {
+      const ds = todayStr(i);
+      const day = days.get(ds) || null;
+      const comfort = comfortScore(day);
+      let total = comfort.score * 0.4 + catchInfo.score * 0.4 + travelScore(route) * 0.2;
+      if (comfort.danger) total = Math.min(total, 35);
+      byDate[ds] = {day, comfort, total: Math.round(total)};
     }
-  })();
-  const [condMap] = await Promise.all([fetchConditions(list), tidePromise]);
-  if (seq !== rankingSeq) return null;
-  let fetchedAt = null;
-  const items = list.map(p => {
-    const cond = condMap.get(p.code);
-    if (cond?.at) fetchedAt = Math.max(fetchedAt || 0, cond.at);
-    const sum = summarizeDay(cond, selectedDate);
-    const st = stationOf.get(p.code);
-    const td = st ? tideDay(tideMap.get(st.pc + '_' + st.hc), selectedDate) : null;
-    const area = researchedArea(p);
-    const sc = scorePort(p, sum, td, p.distKm, area);
-    return {port: p, sum, td, station: st, area, ...sc};
+    const [arrow, dirName] = bearingArrow(origin.lat, origin.lng, c.nearest.lat, c.nearest.lon);
+    return {
+      regionId: c.regionId,
+      seaName: region?.seaName || c.regionId,
+      areasLabel: region?.areasLabel || '',
+      arrow, dirName, route, ferry, catchInfo, byDate,
+      ports: c.ports, nearest: c.nearest,
+      expedition: ferry || route.km > 200,
+      overCap: prefs.capMin != null && route.min > prefs.capMin
+    };
   });
-  items.sort((a, b) => b.total - a.total);
-  return {items, totalInScope, capped, fetchedAt};
+  lastDirections = entries;
+  return entries;
 }
-
-/* ---------- 描画 ---------- */
-const fmtNum = (v, d = 1, unit = '') => v == null ? '未取得' : v.toFixed(d) + unit;
-function dirLabel(deg) {
-  if (deg == null) return '';
-  return ['北','北東','東','南東','南','南西','西','北西'][Math.round(deg / 45) % 8] + 'の風';
+function rankedFor(ds) {
+  const list = (lastDirections || []).map(e => ({...e, ...e.byDate[ds], ds}));
+  const normal = list.filter(e => !e.expedition && !e.overCap).sort((a, b) => b.total - a.total);
+  const rest = list.filter(e => e.expedition || e.overCap).sort((a, b) => b.total - a.total);
+  return {normal, rest};
 }
-function portCard(item, rank, compact = false) {
-  const p = item.port, s = item.sum;
-  const fav = favorites.has(p.code);
-  const badges = [];
-  if (item.cancel) badges.push('<span class="badge cancel">中止推奨</span>');
-  else if (item.caution) badges.push('<span class="badge caution">強風・高波に注意</span>');
-  badges.push(item.area
-    ? `<span class="badge researched">${esc(item.catchNote)}</span>`
-    : '<span class="badge conditions">条件のみ・釣果未調査</span>');
-  if (item.td) badges.push(`<span class="badge">${esc(item.td.title)}・月齢${item.td.moonAge.toFixed(1)}</span>`);
-  const conds = compact ? '' : `<div class="cond-grid">
-    <div class="cond"><div class="v">${fmtNum(s.windAvg, 1, 'm/s')}</div><div class="k">風（最大）${dirLabel(s.windDir)}</div></div>
-    <div class="cond"><div class="v">${fmtNum(s.waveMax, 1, 'm')}</div><div class="k">波（最大）</div></div>
-    <div class="cond"><div class="v">${fmtNum(s.sst, 1, '℃')}</div><div class="k">海水温</div></div>
-    <div class="cond"><div class="v">${s.precip == null ? '未取得' : Math.round(s.precip) + '%'}</div><div class="k">降水確率（最大）</div></div>
-  </div>`;
-  const breakdown = compact ? '' : `<details class="breakdown"><summary>スコア内訳</summary><table>${
-    item.parts.map(x => `<tr><td>${esc(x.label)}</td><td>${esc(x.note)}</td><td>${x.pts} / ${x.max}</td></tr>`).join('')
-  }</table></details>`;
-  return `<article class="port-card ${rank === 1 && !compact ? 'top1' : ''}" data-port="${p.code}" tabindex="0">
-    <div class="row1"><span class="rank-badge">${rank}位</span>
-      <span class="port-name">${esc(p.name)}漁港</span>
-      <button class="fav-btn ${fav ? 'on' : ''}" data-fav="${p.code}" aria-label="お気に入り">${fav ? '★' : '☆'}</button>
-      <span class="score">${item.total}<small>点</small></span></div>
-    <div class="port-meta">${esc(p.pref)} ${esc(p.muni)}${p.distKm != null ? `・直線約${p.distKm.toFixed(0)}km` : ''}${
-      item.station ? `・潮汐は最寄りの${esc(item.station.name)}点（約${item.station.distKm.toFixed(1)}km）の推算` : (INLAND_PREFS.has(p.pref) ? '・内水面のため海の潮汐は対象外' : '')}</div>
-    <div class="badges">${badges.join('')}</div>
-    <ul class="reasons">${item.reasons.map(r => `<li>${esc(r)}</li>`).join('')}</ul>
-    ${conds}${breakdown}
-  </article>`;
+function reasonText(e) {
+  const parts = [];
+  if (e.comfort.danger) parts.push('強風・高波のため中止推奨');
+  else if (e.comfort.score >= 70) parts.push('風・波は穏やかで快適');
+  else if (e.comfort.score < 45) parts.push('風・波が強く快適さは低い');
+  if (e.catchInfo.unconfirmed) parts.push(e.catchInfo.label);
+  else if (e.catchInfo.score >= 70) parts.push('直近釣果から期待が高い');
+  else if (e.catchInfo.score < 50) parts.push('釣果の裏付けは弱め');
+  if (e.route.min >= 150) parts.push('移動は長め');
+  else if (e.route.min <= 70) parts.push('移動は短め');
+  return parts.join('、') || '条件は中くらい';
 }
-function renderRanking(result, isStale = false) {
-  const area = $('#rankingArea');
-  if (!result || !result.items.length) {
-    area.innerHTML = `<div class="card">この範囲に座標確認済みの漁港がありません。範囲を広げるか、お気に入りに港を追加してください。</div>`;
-    $('#safetyBanner').innerHTML = '';
+function directionCard(e, rank) {
+  const [cm, cc] = markOf(e.comfort.score);
+  const [km, kc] = markOf(e.catchInfo.score);
+  const day = e.day;
+  const cond = day
+    ? `風${day.wind != null ? day.wind.toFixed(1) + 'm/s' : '—'}・突風${day.gust != null ? day.gust.toFixed(1) + 'm/s' : '—'}・波${day.wave != null ? day.wave.toFixed(1) + 'm' : '—'}` +
+      `${day.sst != null ? '・海水温' + day.sst.toFixed(1) + '℃' : ''}${day.precip != null ? '・降水確率' + Math.round(day.precip) + '%' : ''}`
+    : '天気データ未取得';
+  const latest = e.catchInfo.latest;
+  const catchLine = e.catchInfo.unconfirmed
+    ? esc(e.catchInfo.label)
+    : `最新 ${esc(latest.date)}（${e.catchInfo.latestAge}日前）${esc(latest.species)}（${latest.kind === 'boat' ? '船' : '陸っぱり'}）` +
+      `・30日以内${e.catchInfo.reports.length}件<br>` +
+      `<a href="${esc(latest.sourceUrl)}" target="_blank" rel="noopener">${esc(latest.sourceName)}</a>`;
+  return `
+  <button class="rank-card" data-region="${esc(e.regionId)}">
+    <div class="rank-head">
+      <span class="rank-num">${rank ?? '—'}</span>
+      <span class="rank-title">${e.arrow} ${e.dirName}・${esc(e.seaName)}<br><small>${esc(e.areasLabel)}</small>
+      ${e.comfort.danger ? '<span class="danger-tag">中止推奨</span>' : ''}</span>
+      <span class="rank-score">${e.total}<small>点</small></span>
+    </div>
+    <div class="score-bars">
+      <div class="score-row"><span class="label">快適さ <span class="mark ${cc}">${cm}</span></span><div class="bar"><div style="width:${e.comfort.score}%"></div></div><span class="val">${e.comfort.score}</span></div>
+      <div class="score-row"><span class="label">釣果期待 <span class="mark ${kc}">${km}</span></span><div class="bar"><div style="width:${e.catchInfo.score}%"></div></div><span class="val">${e.catchInfo.score}</span></div>
+      <div class="score-row"><span class="label">移動負担</span><div class="bar"><div style="width:${travelScore(e.route)}%"></div></div><span class="val">${travelScore(e.route)}</span></div>
+    </div>
+    <div class="rank-reason">${esc(reasonText(e))}</div>
+    <div class="rank-meta">${esc(cond)}（まずめ時間帯・代表港${esc(e.nearest.name)}漁港付近）</div>
+    <div class="rank-meta">${catchLine}</div>
+    <div class="rank-meta">${esc(e.nearest.muni)}・${esc(e.nearest.name)}漁港まで ${esc(routeLabel(e.route))}${e.ferry ? '・フェリー等が必要' : ''}</div>
+  </button>`;
+}
+function renderDirections() {
+  const area = $('#directionArea');
+  if (!lastDirections) { area.innerHTML = '<div class="loading">計算中…</div>'; return; }
+  const {normal, rest} = rankedFor(selectedDate);
+  if (!normal.length && !rest.length) {
+    area.innerHTML = '<div class="card">候補の海が見つかりませんでした。起点を確認してください。</div>';
     return;
   }
-  const researched = result.items.filter(i => i.area);
-  const conditions = result.items.filter(i => !i.area);
-  const fetched = result.fetchedAt ? new Date(result.fetchedAt).toLocaleString('ja-JP', {month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit'}) : '—';
-  let html = `<div class="rank-head">${dateLabel(selectedDate)}のおすすめ トップ3</div>
-    <div class="rank-sub">${esc(scope.label)}・範囲内${result.totalInScope}港${result.capped ? 'のうち中心に近い60港' : ''}を比較／天気・海況取得 ${fetched}${isStale ? '（前回の結果を表示中・更新中…）' : ''}</div>`;
-  const section = (title, items) => {
-    if (!items.length) return '';
-    let h = `<h3>${title}</h3>` + items.slice(0, 3).map((it, i) => portCard(it, i + 1)).join('');
-    if (items.length > 3) {
-      h += `<details><summary style="color:var(--accent2);cursor:pointer;padding:6px 0">次点（4〜${Math.min(10, items.length)}位）を見る</summary><div class="next-list">` +
-        items.slice(3, 10).map((it, i) => portCard(it, i + 4, true)).join('') + '</div></details>';
+  let html = '';
+  if (normal.length) {
+    const topE = normal[0];
+    const next = normal[1];
+    html += `<div class="conclusion"><div class="headline">${topE.arrow} ${topE.dirName}・${esc(topE.seaName)}がおすすめ</div>
+      <div class="detail">${dateLabel(selectedDate)}・総合${topE.total}点（快適さ${topE.comfort.score}・釣果期待${topE.catchInfo.score}・移動${travelScore(topE.route)}）。
+      ${esc(reasonText(topE))}。${next ? `次点は${next.dirName}・${esc(next.seaName)}（${next.total}点）。` : ''}</div></div>`;
+    html += normal.slice(0, 5).map((e, i) => directionCard(e, i + 1)).join('');
+    if (normal.length > 5) {
+      html += `<details class="fold"><summary>ほかの方面（${normal.length - 5}件）</summary>` +
+        normal.slice(5).map((e, i) => directionCard(e, i + 6)).join('') + '</details>';
     }
-    return h;
-  };
-  if (researched.length && conditions.length) {
-    html += section('釣果調査済みエリアの港（釣果込み評価）', researched);
-    html += section('条件のみの港（釣果未調査）', conditions);
-  } else if (researched.length) {
-    html += section('釣果調査済みエリアの港（釣果込み評価）', researched);
   } else {
-    html += section('条件のみの港（釣果未調査）', conditions);
+    html += '<div class="card">条件（200km以内・移動時間上限）に合う方面がありません。下の遠征枠を確認するか、条件を緩めてください。</div>';
+  }
+  if (rest.length) {
+    html += `<details class="fold"><summary>遠征枠（200km超・フェリー必須・時間上限超：${rest.length}件）</summary>` +
+      rest.map(e => directionCard(e, null)).join('') + '</details>';
   }
   area.innerHTML = html;
-  const top = result.items[0];
-  $('#safetyBanner').innerHTML = top?.cancel
-    ? `<div class="safety danger">⚠️ ${dateLabel(selectedDate)}は範囲内の上位港でも強風・高波の予報です。<strong>中止推奨</strong>。ライフジャケット着用、津波・雷の情報、現地の立入表示を必ず優先してください。</div>`
-    : `<div class="safety">🦺 ライフジャケットを着用し、津波・雷・強風の情報と現地の立入表示を優先してください。漁港は漁業者の作業場です。駐車・立入のルールを守ってください。</div>`;
-  bindPortCards();
-  if (!selectedPort || !result.items.some(i => i.port.code === selectedPort.code)) {
-    selectPort(result.items[0], false);
-  } else {
-    const cur = result.items.find(i => i.port.code === selectedPort.code);
-    if (cur) selectPort(cur, false);
+  $$('#directionArea .rank-card').forEach(card =>
+    card.addEventListener('click', () => openPorts(card.dataset.region)));
+  renderCalendar();
+}
+function renderCalendar() {
+  const area = $('#calendarArea');
+  if (!lastDirections) { area.innerHTML = '<div class="loading">計算中…</div>'; return; }
+  const rows = [];
+  let best = null;
+  for (let i = 0; i < 7; i++) {
+    const ds = todayStr(i);
+    const {normal} = rankedFor(ds);
+    const topE = normal[0] || null;
+    rows.push({ds, topE});
+    if (topE && (!best || topE.total > best.topE.total)) best = {ds, topE};
   }
-}
-function bindPortCards() {
-  $$('.port-card').forEach(card => {
-    card.addEventListener('click', e => {
-      if (e.target.closest('[data-fav]')) return;
-      const item = currentItems.find(i => i.port.code === card.dataset.port);
-      if (item) { selectPort(item, true); }
-    });
-  });
-  $$('[data-fav]').forEach(btn => btn.addEventListener('click', e => {
-    e.stopPropagation();
-    const code = btn.dataset.fav;
-    favorites.has(code) ? favorites.delete(code) : favorites.add(code);
-    store.set('favorites', [...favorites]);
-    refreshRanking(false);
-  }));
-}
-let currentItems = [];
-async function refreshRanking(showStale = true) {
-  $('#scopeLabel').textContent = scope.label;
-  if (showStale && lastRanking && lastRanking.scopeLabel === scope.label && lastRanking.date === selectedDate) {
-    currentItems = lastRanking.items;
-    renderRanking(lastRanking, true);
-  } else {
-    $('#rankingArea').innerHTML = `<div class="loading">${esc(scope.label)}の漁港を比べて計算中…<br><small>風・波・海水温・潮の動きを取得しています</small></div>`;
+  let html = '';
+  if (best) {
+    html += `<div class="best-week"><strong>今週の狙い目：${dateLabel(best.ds)} ${best.topE.arrow} ${best.topE.dirName}・${esc(best.topE.seaName)}（${best.topE.total}点）</strong><br>${esc(reasonText(best.topE))}</div>`;
   }
-  const t0 = performance.now();
-  const result = await computeRanking();
-  if (!result) return;
-  result.scopeLabel = scope.label; result.date = selectedDate;
-  result.elapsedMs = Math.round(performance.now() - t0);
-  currentItems = result.items;
-  // 前回結果として保存（重い生データは除く）
-  lastRanking = {...result, items: result.items.map(i => ({...i, td: i.td ? {...i.td, hourly: []} : null}))};
-  store.set('lastRanking', lastRanking);
-  renderRanking(result, false);
-}
-function selectPort(item, scroll) {
-  selectedPort = item.port;
-  renderPortDetail(item);
-  renderTideTab(item);
-  if (scroll) $('#portDetail').scrollIntoView({behavior: 'smooth', block: 'start'});
-}
-function tideChartSvg(td) {
-  if (!td?.hourly?.length) return '<p class="hint">潮位データ未取得</p>';
-  const pts = td.hourly;
-  const cms = pts.map(p => p.cm);
-  const min = Math.min(...cms), max = Math.max(...cms), span = Math.max(1, max - min);
-  const W = 640, H = 150, pad = 8;
-  const xy = pts.map((p, i) => [pad + i / (pts.length - 1) * (W - pad * 2),
-    H - 18 - (p.cm - min) / span * (H - 36)]);
-  const line = xy.map(p => p.map(v => v.toFixed(1)).join(',')).join(' ');
-  const floodMarks = (td.flood || []).map(f => {
-    const mins = +f.time.slice(0, 2) * 60 + +f.time.slice(3, 5);
-    const x = pad + mins / 1440 * (W - pad * 2);
-    return `<circle cx="${x}" cy="14" r="4" fill="#2dd4bf"/><text x="${x}" y="30" fill="#9fc3d4" font-size="11" text-anchor="middle">満 ${f.time}</text>`;
-  }).join('');
-  const eddMarks = (td.edd || []).map(f => {
-    const mins = +f.time.slice(0, 2) * 60 + +f.time.slice(3, 5);
-    const x = pad + mins / 1440 * (W - pad * 2);
-    return `<circle cx="${x}" cy="${H - 6}" r="4" fill="#f59e0b"/><text x="${x}" y="${H - 14}" fill="#9fc3d4" font-size="11" text-anchor="middle">干 ${f.time}</text>`;
-  }).join('');
-  return `<svg class="tide-chart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="タイドグラフ">
-    <polyline points="${line}" fill="none" stroke="#2dd4bf" stroke-width="2.5"/>${floodMarks}${eddMarks}</svg>`;
-}
-function renderPortDetail(item) {
-  const p = item.port, s = item.sum, td = item.td;
-  const area = item.area;
-  const catches = area ? DETAIL.catches.filter(c => c.area === area.area) : [];
-  const rules = area ? DETAIL.rules.filter(r => r.area === area.area) : [];
-  $('#portDetail').innerHTML = `<div class="card">
-    <div class="detail-head"><h2>${esc(p.name)}漁港の詳細</h2>
-      <a class="map-link" target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=${p.lat},${p.lon}">地図で開く</a></div>
-    <div class="port-meta" style="margin-left:0">${esc(p.pref)} ${esc(p.muni)}・第${esc(p.type)}種漁港${p.distKm != null ? `・直線約${p.distKm.toFixed(0)}km` : ''}</div>
-    ${item.cancel ? '<div class="safety danger">⚠️ 強風・高波のため<strong>中止推奨</strong>です。</div>' : ''}
-    <div class="kv">
-      <div class="cell"><div class="k">風（日最大）</div><div class="v">${fmtNum(s.windAvg, 1, 'm/s')}</div><div class="src">${dirLabel(s.windDir)}・突風 ${fmtNum(s.gustMax, 1, 'm/s')}</div></div>
-      <div class="cell"><div class="k">波（最大）／海水温</div><div class="v">${fmtNum(s.waveMax, 1, 'm')} / ${fmtNum(s.sst, 1, '℃')}</div><div class="src">Open-Meteo 近海モデル値</div></div>
-      <div class="cell"><div class="k">潮名・月齢</div><div class="v">${td ? `${esc(td.title)}・${td.moonAge.toFixed(1)}` : '未取得'}</div>
-        <div class="src">${item.station ? `最寄り潮汐点 ${esc(item.station.name)}（約${item.station.distKm.toFixed(1)}km）の推算` : '内水面のため海の潮汐は対象外'}</div></div>
-      <div class="cell"><div class="k">日の出／日の入り</div><div class="v">${td?.sunrise || s.sunrise || '—'} / ${td?.sunset || s.sunset || '—'}</div>
-        <div class="src">満潮 ${(td?.flood || []).map(f => f.time).join('・') || '—'}／干潮 ${(td?.edd || []).map(f => f.time).join('・') || '—'}</div></div>
-    </div>
-    ${tideChartSvg(td)}
-    ${area ? `<h3>${esc(area.area)}の釣果（出典・報告日付き）</h3>
-      ${catches.length ? catches.map(c => `<div class="catch-item"><span class="tag ${c.type === 'boat' ? 'boat' : ''}">${c.type === 'boat' ? '船' : '陸っぱり'}</span><strong>${esc(c.species)}</strong> ${esc(c.spot)}<br>${esc(c.detail)}<div class="src">${esc(c.date)}報告・<a target="_blank" rel="noopener" href="${esc(c.source_url)}">${esc(c.source_name)}</a></div></div>`).join('')
-        : '<p class="hint">直近の釣果報告は公開情報で確認できませんでした（推測で埋めていません）。</p>'}
-      <h3>ルール・駐車場（${esc(DETAIL.checked_date)}確認）</h3>
-      ${rules.map(r => `<div class="rule-item"><strong>${esc(r.spot)}</strong><br>${esc(r.rule)}<div class="src"><a target="_blank" rel="noopener" href="${esc(r.source_url)}">${esc(r.source_name)}</a></div></div>`).join('')}`
-    : `<h3>釣果・ルール</h3><p class="hint">この港は未調査です。釣果・釣り禁止区域・駐車場は推測で表示しません。現地の掲示と管理者の案内を優先してください。</p>`}
-  </div>`;
-}
-function renderTideTab(item) {
-  const p = item.port, s = item.sum, td = item.td;
-  $('#tideArea').innerHTML = `<div class="card">
-    <h2 style="margin-top:0">${esc(p.name)}漁港（${esc(p.pref)} ${esc(p.muni)}）</h2>
-    <p class="hint">${dateLabel(selectedDate)}／${item.station ? `潮汐は最寄りの${esc(item.station.name)}点（直線約${item.station.distKm.toFixed(1)}km）の推算値で、この港そのものの値ではありません。` : '内水面のため海の潮汐は表示しません。'}</p>
-    <div class="kv">
-      <div class="cell"><div class="k">潮名・月齢</div><div class="v">${td ? `${esc(td.title)}・${td.moonAge.toFixed(1)}` : '未取得'}</div></div>
-      <div class="cell"><div class="k">潮位差</div><div class="v">${td?.range != null ? '約' + Math.round(td.range) + 'cm' : '未取得'}</div></div>
-      <div class="cell"><div class="k">満潮</div><div class="v">${(td?.flood || []).map(f => `${f.time}(${Math.round(f.cm)}cm)`).join(' ') || '—'}</div></div>
-      <div class="cell"><div class="k">干潮</div><div class="v">${(td?.edd || []).map(f => `${f.time}(${Math.round(f.cm)}cm)`).join(' ') || '—'}</div></div>
-      <div class="cell"><div class="k">風・波</div><div class="v">${fmtNum(s.windAvg, 1, 'm/s')}・${fmtNum(s.waveMax, 1, 'm')}</div><div class="src">${dirLabel(s.windDir)}／突風 ${fmtNum(s.gustMax, 1, 'm/s')}</div></div>
-      <div class="cell"><div class="k">海水温・気温</div><div class="v">${fmtNum(s.sst, 1, '℃')}・${fmtNum(s.temp, 1, '℃')}</div><div class="src">降水確率 最大 ${s.precip == null ? '未取得' : Math.round(s.precip) + '%'}</div></div>
-    </div>
-    ${tideChartSvg(td)}
-    <p class="src">天気・風・波・海水温: Open-Meteo／潮汐: tide736.net（海上保安庁 書誌第742号の調和定数に基づく推算。航海用ではありません）</p>
-  </div>`;
-}
-function renderSpots() {
-  const byArea = {};
-  for (const c of DETAIL.catches) (byArea[c.area] ||= []).push(c);
-  $('#spotsArea').innerHTML = `<p class="hint">釣果・ルール・季節ターゲットは調査済みエリア（青森市・平内町・下北半島・深浦町・能代市）のみ、出典と日付付きで表示します。他の港は未調査として推測で埋めません。最終確認 ${esc(DETAIL.checked_date)}。</p>` +
-    DETAIL.researched_areas.map(a => `<div class="card"><h2 style="margin-top:0">${esc(a.area)}</h2>
-      <h3>直近の釣果</h3>
-      ${(byArea[a.area] || []).length ? byArea[a.area].map(c => `<div class="catch-item"><span class="tag ${c.type === 'boat' ? 'boat' : ''}">${c.type === 'boat' ? '船' : '陸っぱり'}</span><strong>${esc(c.species)}</strong> ${esc(c.spot)}<br>${esc(c.detail)}<div class="src">${esc(c.date)}報告・<a target="_blank" rel="noopener" href="${esc(c.source_url)}">${esc(c.source_name)}</a></div></div>`).join('')
-        : '<p class="hint">直近の釣果報告は公開情報で確認できませんでした。</p>'}
-      <h3>ルール・駐車場</h3>
-      ${DETAIL.rules.filter(r => r.area === a.area).map(r => `<div class="rule-item"><strong>${esc(r.spot)}</strong><br>${esc(r.rule)}<div class="src"><a target="_blank" rel="noopener" href="${esc(r.source_url)}">${esc(r.source_name)}</a></div></div>`).join('')}
-    </div>`).join('') +
-    `<div class="card"><h2 style="margin-top:0">季節のターゲット</h2>
-      ${DETAIL.seasonal.map(s => `<div class="rule-item"><strong>${esc(s.area)}</strong>（${esc(s.season)}）<br>${esc(s.targets)}<div class="src"><a target="_blank" rel="noopener" href="${esc(s.source_url)}">${esc(s.source_name)}</a></div></div>`).join('')}
-    </div>`;
+  html += '<div class="calendar">' + rows.map(({ds, topE}) => `
+    <button class="cal-row ${ds === selectedDate ? 'selected' : ''}" data-date="${ds}">
+      <span class="cal-date">${dateLabel(ds)}</span>
+      <span class="cal-best">${topE ? `${topE.arrow} ${topE.dirName}・${esc(topE.seaName)}${topE.comfort.danger ? '<span class="danger-tag">中止推奨</span>' : ''}` : '条件に合う方面なし'}</span>
+      <span class="cal-score">${topE ? topE.total + '点' : '—'}</span>
+    </button>`).join('') + '</div>';
+  area.innerHTML = html;
+  $$('#calendarArea .cal-row').forEach(row =>
+    row.addEventListener('click', () => { selectedDate = row.dataset.date; renderDirections(); window.scrollTo({top: 0, behavior: 'smooth'}); }));
 }
 
-/* ---------- 記録・チェックリスト ---------- */
-const DEFAULT_CHECKLIST = ['ライフジャケット','竿・リール','仕掛け・予備の針と糸','餌・ルアー','クーラーボックス・氷','タモ・フィッシュグリップ','プライヤー・ハサミ','ヘッドライト','防寒着・レインウェア','飲み物・食料','ゴミ袋','タオル'];
+/* ---------- 方面内の漁港ランキング ---------- */
+function portBadges(port) {
+  const badges = [];
+  const area = researchedArea(port);
+  if (area) {
+    badges.push('<span class="badge researched">調査済みエリア</span>');
+    const rules = DETAIL.rules.filter(r => r.area === area.area);
+    badges.push(rules.length ? '<span class="badge researched">ルール確認済み</span>' : '<span class="badge">ルール未確認</span>');
+    badges.push(rules.some(r => r.spot.includes('駐車場'))
+      ? '<span class="badge researched">駐車場情報あり</span>' : '<span class="badge">駐車場未確認</span>');
+    const warn = rules.find(r => r.rule.includes('釣り禁止') || r.rule.includes('立入禁止'));
+    if (warn) badges.push(`<span class="badge warn">注意：${esc(warn.spot)}</span>`);
+  } else {
+    badges.push('<span class="badge">未調査</span>');
+    badges.push('<span class="badge">ルール・駐車場未確認</span>');
+  }
+  badges.push('<span class="badge">現地表示優先</span>');
+  return badges.join('');
+}
+function isProhibited(port) {
+  if (!DETAIL) return false;
+  return DETAIL.rules.some(r => r.spot.includes(port.name) && r.rule.includes('禁止'));
+}
+async function openPorts(regionId) {
+  openRegionId = regionId;
+  const entry = (lastDirections || []).find(e => e.regionId === regionId);
+  const area = $('#portArea');
+  if (!entry) return;
+  area.innerHTML = '<div class="loading">漁港ランキングを計算中…</div>';
+  area.scrollIntoView({behavior: 'smooth'});
+  const all = entry.ports.filter(p => !isProhibited(p));
+  const excluded = entry.ports.length - all.length;
+  const candidates = all.slice(0, 15);
+  const [routes, weather] = await Promise.all([
+    fetchRoutes(candidates.map(p => ({key: p.code, lat: p.lat, lon: p.lon}))),
+    fetchWeather(candidates.map(p => ({key: p.code, lat: p.lat, lon: p.lon})))
+  ]);
+  if (openRegionId !== regionId) return;
+  const catchBase = entry.catchInfo.score;
+  const scored = candidates.map(p => {
+    const route = routes.get(p.code);
+    const day = (weather.get(p.code) || new Map()).get(selectedDate) || null;
+    const comfort = comfortScore(day);
+    const mentioned = entry.catchInfo.reports.some(r =>
+      (r.area || '').includes(p.name) || (r.detail || '').includes(p.name));
+    const catchScorePort = clamp(catchBase + (mentioned ? 5 : 0), 0, 100);
+    let total = comfort.score * 0.4 + catchScorePort * 0.35 + travelScore(route) * 0.25;
+    if (comfort.danger) total = Math.min(total, 35);
+    return {port: p, route, day, comfort, catchScorePort, mentioned, total: Math.round(total)};
+  }).sort((a, b) => b.total - a.total);
+  const top3 = scored.slice(0, 3);
+  const rest = scored.slice(3);
+  const card = (s, rank) => `
+    <div class="rank-card" data-port="${esc(s.port.code)}">
+      <div class="rank-head">
+        <span class="rank-num">${rank}</span>
+        <span class="rank-title">${esc(s.port.name)}漁港<br><small>${esc(s.port.pref)} ${esc(s.port.muni)}</small>
+        ${s.comfort.danger ? '<span class="danger-tag">中止推奨</span>' : ''}</span>
+        <button class="star-btn ${favorites.has(s.port.code) ? 'on' : ''}" data-fav="${esc(s.port.code)}" aria-label="お気に入り">★</button>
+        <span class="rank-score">${s.total}<small>点</small></span>
+      </div>
+      <div class="score-bars">
+        <div class="score-row"><span class="label">快適さ</span><div class="bar"><div style="width:${s.comfort.score}%"></div></div><span class="val">${s.comfort.score}</span></div>
+        <div class="score-row"><span class="label">釣果期待</span><div class="bar"><div style="width:${s.catchScorePort}%"></div></div><span class="val">${s.catchScorePort}</span></div>
+        <div class="score-row"><span class="label">移動負担</span><div class="bar"><div style="width:${travelScore(s.route)}%"></div></div><span class="val">${travelScore(s.route)}</span></div>
+      </div>
+      <div class="rank-meta">${s.day ? `風${s.day.wind != null ? s.day.wind.toFixed(1) + 'm/s' : '—'}・突風${s.day.gust != null ? s.day.gust.toFixed(1) + 'm/s' : '—'}・波${s.day.wave != null ? s.day.wave.toFixed(1) + 'm' : '—'}${s.day.sst != null ? '・海水温' + s.day.sst.toFixed(1) + '℃' : ''}` : '天気データ未取得'}
+      ／ ${esc(routeLabel(s.route))}${s.mentioned ? '／直近釣果に港名の言及あり' : ''}</div>
+      <div class="rank-meta">${portBadges(s.port)}</div>
+      <div class="port-detail hidden" id="detail-${esc(s.port.code)}"></div>
+    </div>`;
+  area.innerHTML = `
+    <button class="ghost-btn back-btn" id="backBtn">← 方面ランキングに戻る</button>
+    <h2 class="section-title">${entry.arrow} ${entry.dirName}・${esc(entry.seaName)}の漁港ランキング（${dateLabel(selectedDate)}）</h2>
+    <p class="hint">起点から近い順に15港を評価し、上位を表示しています。港をタップすると潮汐・ルールの詳細が出ます。
+    ${excluded ? `釣り禁止が判明している${excluded}港は除外しました。` : ''}未調査の港はルール・駐車場が未確認です。現地の表示を必ず優先してください。</p>
+    ${top3.map((s, i) => card(s, i + 1)).join('')}
+    ${rest.length ? `<details class="fold"><summary>次点（${rest.length}件）</summary>${rest.map((s, i) => card(s, i + 4)).join('')}</details>` : ''}`;
+  $('#backBtn').addEventListener('click', () => {
+    openRegionId = null;
+    area.innerHTML = '';
+    window.scrollTo({top: 0, behavior: 'smooth'});
+  });
+  $$('#portArea .star-btn').forEach(btn => btn.addEventListener('click', ev => {
+    ev.stopPropagation();
+    const code = btn.dataset.fav;
+    if (favorites.has(code)) favorites.delete(code); else favorites.add(code);
+    store.set('favorites', [...favorites]);
+    btn.classList.toggle('on');
+  }));
+  $$('#portArea .rank-card').forEach(cardEl => cardEl.addEventListener('click', () => {
+    const code = cardEl.dataset.port;
+    const s = scored.find(x => x.port.code === code);
+    if (s) togglePortDetail(s.port);
+  }));
+}
+async function togglePortDetail(port) {
+  const el = document.getElementById('detail-' + port.code);
+  if (!el) return;
+  if (!el.classList.contains('hidden')) { el.classList.add('hidden'); return; }
+  el.classList.remove('hidden');
+  el.innerHTML = '潮汐を取得中…';
+  const station = nearestStation(port);
+  let tideHtml = '潮汐点が見つかりませんでした。';
+  if (station) {
+    const [y, m, d] = todayStr().split('-').map(Number);
+    const url = `https://tide736.net/api/get_tide.php?pc=${station.pc}&hc=${station.hc}&yr=${y}&mn=${m}&dy=${d}&rg=week`;
+    try {
+      const data = await fetchJson(url, `tide_${station.pc}_${station.hc}_${todayStr()}`, 24 * 3600 * 1000);
+      const day = data?.tide?.chart?.[selectedDate];
+      if (day) {
+        const fmt = arr => (arr || []).map(t => `${t.time}（${t.cm}cm）`).join('、') || '—';
+        tideHtml = `${esc(day.moon?.title || '')}・満潮 ${esc(fmt(day.flood))}／干潮 ${esc(fmt(day.edd))}` +
+          `${day.sun ? `・日の出 ${esc(day.sun.rise)}／日の入り ${esc(day.sun.set)}` : ''}`;
+      } else tideHtml = '選択日の潮汐データがありませんでした。';
+    } catch { tideHtml = '潮汐データを取得できませんでした（オフライン等）。'; }
+    tideHtml += `<br>最寄り潮汐点：${esc(station.name)}（直線約${station.distKm.toFixed(0)}km）。` +
+      `出典：<a href="https://tide736.net/" target="_blank" rel="noopener">tide736.net</a>（海上保安庁 書誌第742号の調和定数に基づく推算。航海用ではありません）`;
+  }
+  const area = researchedArea(port);
+  const rules = area ? DETAIL.rules.filter(r => r.area === area.area) : [];
+  const rulesHtml = rules.length
+    ? rules.map(r => `<br>・${esc(r.spot)}：${esc(r.rule)}（<a href="${esc(r.source_url)}" target="_blank" rel="noopener">${esc(r.source_name)}</a>）`).join('')
+    : '<br>ルール・駐車場は未調査です。現地の表示を必ず確認してください。';
+  el.innerHTML = `<strong>潮汐（${dateLabel(selectedDate)}）</strong><br>${tideHtml}` +
+    `<br><strong>ルール・駐車場</strong>${rulesHtml}` +
+    `<br><a href="https://www.google.com/maps/search/${encodeURIComponent(port.pref + port.muni + port.name + '漁港')}" target="_blank" rel="noopener">Googleマップで開く</a>` +
+    `<br>漁港は漁業者の作業場です。立入禁止区域・駐車ルール・現地の掲示を優先し、ライフジャケットを着用してください。`;
+}
+
+/* ---------- 起点・条件・魚種 ---------- */
+function renderOrigin() {
+  $('#originTitle').textContent = `${origin.label}から、どっち方面の海へ？`;
+  let sub = origin.pref ? `${origin.pref}・起点は保存されます` : '起点は保存されます';
+  if (origin.kind === 'current' && origin.locatedAt) {
+    const d = new Date(origin.locatedAt);
+    sub = `現在地（${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}取得` +
+      `${origin.accuracyM ? '・精度約' + Math.round(origin.accuracyM) + 'm' : ''}）`;
+  }
+  $('#originSub').textContent = sub;
+}
+function renderControls() {
+  $$('#modeChips button').forEach(b => b.classList.toggle('active', b.dataset.mode === prefs.mode));
+  $$('#capChips button').forEach(b =>
+    b.classList.toggle('active', (b.dataset.cap === '' ? null : +b.dataset.cap) === prefs.capMin));
+  $('#speciesChips').innerHTML = SPECIES.map(([id, label]) =>
+    `<button data-species="${id}" class="${id === speciesId ? 'active' : ''}">${label}</button>`).join('');
+  $$('#speciesChips button').forEach(b => b.addEventListener('click', () => {
+    speciesId = b.dataset.species;
+    store.set('species', speciesId);
+    renderControls();
+    refresh();
+  }));
+}
+async function refresh() {
+  $('#directionArea').innerHTML = '<div class="loading">方面を計算中…</div>';
+  $('#portArea').innerHTML = '';
+  openRegionId = null;
+  try {
+    await computeDirections();
+    renderDirections();
+  } catch (e) {
+    $('#directionArea').innerHTML = '<div class="card">計算に失敗しました。通信状況を確認して「更新」を押してください。</div>';
+  }
+}
+function setupOriginSheet() {
+  const sheet = $('#originSheet');
+  $('#originBtn').addEventListener('click', () => sheet.classList.remove('hidden'));
+  $('#originClose').addEventListener('click', () => sheet.classList.add('hidden'));
+  sheet.addEventListener('click', e => { if (e.target === sheet) sheet.classList.add('hidden'); });
+  const apply = o => {
+    origin = o;
+    store.set('origin2', origin);
+    renderOrigin();
+    sheet.classList.add('hidden');
+    refresh();
+  };
+  $('#originReset').addEventListener('click', () => apply({...DEFAULT_ORIGIN}));
+  $('#geoBtn').addEventListener('click', () => {
+    const hint = $('#geoHint');
+    if (!navigator.geolocation) { hint.textContent = 'この端末では現在地を取得できません。現在の起点のままです。'; return; }
+    hint.textContent = '現在地を取得中…';
+    navigator.geolocation.getCurrentPosition(
+      pos => apply({
+        kind: 'current', label: '現在地', pref: '',
+        lat: pos.coords.latitude, lng: pos.coords.longitude,
+        accuracyM: pos.coords.accuracy, locatedAt: new Date().toISOString()
+      }),
+      err => { hint.textContent = `現在地を取得できませんでした（${err.message}）。現在の起点のままです。`; },
+      {timeout: 10000}
+    );
+  });
+  let timer = null;
+  $('#muniSearch').addEventListener('input', e => {
+    clearTimeout(timer);
+    const q = e.target.value.trim();
+    if (q.length < 2) { $('#muniResults').innerHTML = ''; return; }
+    timer = setTimeout(async () => {
+      const search = async name => {
+        const url = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(name)}&count=8&language=ja&countryCode=JP`;
+        const data = await fetchJson(url, null, 0);
+        return data.results || [];
+      };
+      try {
+        let results = await search(q);
+        if (!results.length && /[市町村区]$/.test(q)) results = await search(q.replace(/[市町村区]$/, ''));
+        $('#muniResults').innerHTML = results.length
+          ? results.map((r, i) => `<button class="muni-result" data-i="${i}">${esc(r.admin1 || '')} ${esc(r.admin2 || r.name)}${r.admin2 && r.admin2 !== r.name ? '（' + esc(r.name) + '）' : ''}</button>`).join('')
+          : '<p class="hint">見つかりませんでした。「仙台」のように市町村名の語幹で検索してみてください。</p>';
+        $$('#muniResults .muni-result').forEach(btn => btn.addEventListener('click', () => {
+          const r = results[+btn.dataset.i];
+          apply({kind: 'muni', label: r.admin2 || r.name, pref: r.admin1 || '', lat: r.latitude, lng: r.longitude});
+        }));
+      } catch {
+        $('#muniResults').innerHTML = '<p class="hint">検索に失敗しました。通信状況を確認してください。</p>';
+      }
+    }, 400);
+  });
+}
+
+/* ---------- その他タブ（記録・チェックリスト） ---------- */
+const DEFAULT_CHECKLIST = ['ライフジャケット','竿・リール','仕掛け・予備の針','エサ・ルアー','クーラーボックス・氷','タオル・手袋','ヘッドライト','飲み物・食料','ゴミ袋','スマホ充電・モバイルバッテリー'];
 function renderRecords() {
   const records = store.get('records', []);
-  $('#recordAnalysis').innerHTML = records.length < 5
-    ? `<div class="card">記録 ${records.length}件。傾向分析は記録5件以上で表示します（少ない記録から傾向を断定しません）。</div>`
-    : (() => {
-        const bySpecies = {}, byPlace = {};
-        records.forEach(r => { bySpecies[r.species] = (bySpecies[r.species] || 0) + 1; byPlace[r.place] = (byPlace[r.place] || 0) + 1; });
-        const top = o => Object.entries(o).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k, v]) => `${esc(k)} ${v}件`).join('／');
-        return `<div class="card"><strong>傾向（${records.length}件）</strong><br>魚種: ${top(bySpecies)}<br>場所: ${top(byPlace)}</div>`;
-      })();
-  $('#recordList').innerHTML = records.slice().reverse().map((r, ri) => {
-    const idx = records.length - 1 - ri;
-    return `<div class="card record-item"><div class="grow"><strong>${esc(r.species)}</strong> @ ${esc(r.place)}
-      <div class="src">${esc(r.date || '')}${r.count ? `・${esc(r.count)}匹` : ''}${r.size ? `・最大${esc(r.size)}cm` : ''}${r.method ? `・${esc(r.method)}` : ''}</div>
-      ${r.memo ? `<div>${esc(r.memo)}</div>` : ''}</div>
-      <button class="del-btn" data-del="${idx}" aria-label="削除">✕</button></div>`;
-  }).join('') || '<div class="card">まだ記録がありません。</div>';
-  $$('[data-del]').forEach(b => b.addEventListener('click', () => {
-    const recs = store.get('records', []); recs.splice(+b.dataset.del, 1);
-    store.set('records', recs); renderRecords();
-  }));
+  $('#recordList').innerHTML = records.length
+    ? records.slice().reverse().map(r =>
+      `<div class="record-item"><strong>${esc(r.place)}</strong>・${esc(r.species)}${r.date ? '・' + esc(r.date) : ''}` +
+      `${r.count ? '・' + esc(r.count) + '匹' : ''}${r.size ? '・最大' + esc(r.size) + 'cm' : ''}` +
+      `${r.memo ? '<br>' + esc(r.memo) : ''}</div>`).join('')
+    : '<p class="hint">まだ記録がありません。</p>';
   const checked = store.get('checklist', {});
   $('#checklist').innerHTML = DEFAULT_CHECKLIST.map((item, i) =>
-    `<label class="check-item ${checked[i] ? 'done' : ''}"><input type="checkbox" data-check="${i}" ${checked[i] ? 'checked' : ''}><span>${esc(item)}</span></label>`).join('') +
-    '<button id="checkReset" class="ghost-btn wide" style="margin-top:10px">チェックをリセット</button>';
-  $$('[data-check]').forEach(cb => cb.addEventListener('change', () => {
-    const c = store.get('checklist', {}); c[cb.dataset.check] = cb.checked;
-    store.set('checklist', c); renderRecords();
+    `<label class="check-item"><input type="checkbox" data-check="${i}" ${checked[i] ? 'checked' : ''}>${esc(item)}</label>`).join('');
+  $$('#checklist input').forEach(cb => cb.addEventListener('change', () => {
+    const c = store.get('checklist', {});
+    c[cb.dataset.check] = cb.checked;
+    store.set('checklist', c);
   }));
+}
+function setupOther() {
+  $('#recordForm').addEventListener('submit', e => {
+    e.preventDefault();
+    const records = store.get('records', []);
+    records.push({
+      place: $('#recPlace').value.trim(), species: $('#recSpecies').value.trim(),
+      date: $('#recDate').value, count: $('#recCount').value,
+      size: $('#recSize').value, memo: $('#recMemo').value.trim()
+    });
+    store.set('records', records);
+    e.target.reset();
+    renderRecords();
+  });
   $('#checkReset').addEventListener('click', () => { store.set('checklist', {}); renderRecords(); });
+  renderRecords();
 }
 
-/* ---------- 日付ストリップ ---------- */
-function renderDateStrips() {
-  const html = Array.from({length: 14}, (_, i) => {
-    const ds = fmtDate(new Date(Date.now() + i * 86400000));
-    return `<button class="date-chip ${ds === selectedDate ? 'active' : ''}" data-date="${ds}">${dateLabel(ds)}<small>${tideNameApprox(ds)}</small></button>`;
-  }).join('');
-  $('#dateStrip').innerHTML = html;
-  $('#dateStrip2').innerHTML = html;
-  $$('.date-chip').forEach(chip => chip.addEventListener('click', () => {
-    selectedDate = chip.dataset.date;
-    renderDateStrips();
-    refreshRanking(true);
-  }));
-}
-
-/* ---------- 範囲シート ---------- */
-function toKatakana(s) {
-  return s.replace(/[ぁ-ん]/g, c => String.fromCharCode(c.charCodeAt(0) + 0x60));
-}
-function openScopeSheet() {
-  $('#scopeSheet').classList.remove('hidden');
-  $('#regionChips').innerHTML = Object.keys(REGIONS).map(r =>
-    `<button data-region="${r}">${r}</button>`).join('');
-  $$('#regionChips button').forEach(b => b.addEventListener('click', () => {
-    $$('#regionChips button').forEach(x => x.classList.toggle('active', x === b));
-    $('#prefChips').innerHTML = REGIONS[b.dataset.region]
-      .filter(p => PREFS.includes(p))
-      .map(p => `<button data-pref="${p}" class="${scope.kind === 'pref' && scope.pref === p ? 'active' : ''}">${p}</button>`).join('');
-    $$('#prefChips button').forEach(pb => pb.addEventListener('click', () => {
-      setScope({kind: 'pref', pref: pb.dataset.pref, label: pb.dataset.pref});
-    }));
-  }));
-}
-function setScope(newScope) {
-  scope = newScope;
-  store.set('scope', scope);
-  $('#scopeSheet').classList.add('hidden');
-  selectedPort = null;
-  refreshRanking(false);
-}
-function bindScopeSheet() {
-  $('#scopeBtn').addEventListener('click', openScopeSheet);
-  $('#scopeClose').addEventListener('click', () => $('#scopeSheet').classList.add('hidden'));
-  $('#scopeSheet').addEventListener('click', e => { if (e.target.id === 'scopeSheet') $('#scopeSheet').classList.add('hidden'); });
-  $$('#radiusChips button').forEach(b => b.addEventListener('click', () => {
-    const radius = +b.dataset.radius;
-    if (!navigator.geolocation) { $('#geoHint').textContent = 'この端末では現在地を取得できません。都道府県か検索で選んでください。'; return; }
-    $('#geoHint').textContent = '現在地を取得中…';
-    navigator.geolocation.getCurrentPosition(
-      pos => setScope({kind: 'radius', lat: pos.coords.latitude, lon: pos.coords.longitude,
-                       radius, label: `現在地から${radius}km以内`}),
-      () => { $('#geoHint').textContent = '現在地を取得できませんでした。位置情報の許可を確認するか、都道府県・検索で選んでください。'; },
-      {timeout: 10000});
-  }));
-  $('#favScopeBtn').addEventListener('click', () => {
-    if (!favorites.size) { $('#geoHint').textContent = 'お気に入りがまだありません。港カードの☆で登録できます。'; return; }
-    setScope({kind: 'fav', label: 'お気に入りの港', lat: scope.lat ?? null, lon: scope.lon ?? null});
-  });
-  $('#portSearch').addEventListener('input', e => {
-    const q = e.target.value.trim();
-    const box = $('#searchResults');
-    if (q.length < 1) { box.innerHTML = ''; return; }
-    const qk = toKatakana(q);
-    const hits = PORTS.filter(p => p.lat != null &&
-      (p.name.includes(q) || p.reading.includes(qk) || p.muni.includes(q) || p.pref.includes(q))).slice(0, 12);
-    box.innerHTML = hits.map(p =>
-      `<button class="search-item" data-search-port="${p.code}"><span>${esc(p.name)}漁港</span><small>${esc(p.pref)} ${esc(p.muni)}</small></button>`).join('')
-      || '<p class="hint">見つかりませんでした。</p>';
-    $$('[data-search-port]').forEach(b => b.addEventListener('click', () => {
-      const p = PORTS.find(x => x.code === b.dataset.searchPort);
-      setScope({kind: 'radius', lat: p.lat, lon: p.lon, radius: 30, label: `${p.name}漁港から30km以内`});
-    }));
-  });
+/* ---------- 出典・評価方法 ---------- */
+function renderNotes() {
+  const gen = CATCH ? new Date(CATCH.generatedAt) : null;
+  const genLabel = gen ? `${gen.getFullYear()}年${gen.getMonth() + 1}月${gen.getDate()}日` : '不明';
+  const ageDays = gen ? Math.floor((Date.now() - gen.getTime()) / 86400000) : null;
+  if (ageDays != null && ageDays >= 2) {
+    $('#catchAgeBanner').innerHTML =
+      `<div class="age-banner">釣果データは${genLabel}時点のものです（${ageDays}日前）。静的PWAのため毎朝の自動収集はできません。最新の釣果は出典リンク先で確認してください。</div>`;
+  }
+  const cov = CATCH?.coverage;
+  $('#methodNotes').innerHTML = `
+    <p><strong>評価方法</strong>：総合＝快適さ40%＋釣果期待40%＋移動負担20%。強風・高波（突風15m/s以上／風12m/s以上／波2.5m以上）は中止推奨とし総合35点上限にします。</p>
+    <p>方面は起点から道路経路（OSRM公開API）で200km以内の海域を通常ランキングとし、200km超・フェリー必須・移動時間上限超は遠征枠に分けます。経路が取れない場合は直線距離からの推定と明記します。方面の代表港はその海域で起点に最も近い漁港です。</p>
+    <p>快適さは、まずめ前後（4〜9時・15〜20時）の風・突風・波・降水確率・気温から計算します。天気・風・波・海水温は
+    <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a>（モデル値で実測ではありません）。</p>
+    <p>釣果期待は、直近30日以内の報告について、報告量（出典信頼度と新しさで重み付け）・最新報告の新しさ・サイズ/匹数・出典信頼度で差をつけます。
+    分類が不明・信頼度の低い報告は点数に効かせすぎません。報告がない魚種・方面はゼロ扱いせず「釣果未確認」と表示します。</p>
+    <p><strong>釣果データ</strong>：${genLabel}生成のスナップショット（${CATCH ? CATCH.reports.length : 0}件同梱）。
+    ${cov ? `収集時は${cov.sourcesTotal}情報源・${cov.regionsCollected}/${cov.regionsTotal}海域・${cov.itemsCollected}件取得。` : ''}
+    静的PWAでは毎朝の自動収集ができないため、データは同梱時点のまま古くなります。各報告の出典・報告日を表示します。</p>
+    <p>漁港一覧：水産庁「漁港一覧」令和8年4月1日現在。座標：国土交通省 国土数値情報 漁港データ。座標が確認できない港はランキング対象外です。</p>
+    <p>潮汐：<a href="https://tide736.net/" target="_blank" rel="noopener">tide736.net</a>（海上保安庁 書誌第742号の調和定数に基づく推算。最寄り潮汐点の値で航海用ではありません）。</p>
+    <p><strong>安全注意</strong>：漁港は漁業者の作業場です。立入禁止区域・釣り禁止・駐車ルールは現地の表示を必ず優先してください。
+    ライフジャケットを着用し、津波・雷・強風・高波時は中止してください。スコアは目安であり釣果を保証しません。</p>`;
+  $('#sourceNotes').innerHTML = $('#methodNotes').innerHTML;
 }
 
 /* ---------- 初期化 ---------- */
 async function init() {
-  const [portsRes, stationsRes, detailRes] = await Promise.all([
-    fetch('data/ports.json').then(r => r.json()),
-    fetch('data/tide-stations.json').then(r => r.json()),
-    fetch('data/detail.json').then(r => r.json())
-  ]);
-  PREFS = portsRes.prefs;
-  PORTS = portsRes.ports.map(r => ({code: r[0], name: r[1], reading: r[2], pref: PREFS[r[3]],
-                                    muni: r[4], type: r[5], lat: r[6], lon: r[7]}));
-  STATIONS = stationsRes.stations.map(r => ({pc: r[0], hc: r[1], name: r[2], lat: r[3], lon: r[4]}));
-  DETAIL = detailRes;
-  $('#sourceNotes').innerHTML = `
-    <p>漁港一覧: 水産庁「漁港一覧」令和8年4月1日現在（公式${portsRes.total_official}港中${portsRes.count}港を収録）。座標: 国土交通省 国土数値情報 漁港データ C09-06（平成18年度）で確認できた${portsRes.with_coords}港分。座標が確認できない港は推測で補完せず、ランキング対象外にしています。</p>
-    <p>天気・風・波・海水温: <a target="_blank" rel="noopener" href="https://open-meteo.com/">Open-Meteo</a>（近海モデル値。実測ではありません）。</p>
-    <p>潮汐: <a target="_blank" rel="noopener" href="https://tide736.net/">tide736.net</a>（海上保安庁 書誌第742号 日本沿岸潮汐調和定数表に基づく推算。最寄り潮汐点の値で、航海用ではありません）。内水面（滋賀県・琵琶湖）の漁港では海の潮汐を表示しません。</p>
-    <p>釣果・ルール: 調査済みエリアのみ出典・報告日付きで表示（最終確認 ${esc(DETAIL.checked_date)}）。${esc(DETAIL.note)}</p>
-    <p>スコアは風・波・潮の動き・まずめ時合・近さ・海水温・釣果の新しさ（調査済み港のみ）の目安です。釣果が保証されるものではありません。安全判断は現地の表示と最新情報を優先してください。</p>`;
-  renderDateStrips();
-  renderSpots();
-  renderRecords();
-  bindScopeSheet();
-  $('#scopeLabel').textContent = scope.label;
-  await refreshRanking(true);
-}
-$$('#bottomNav button').forEach(b => b.addEventListener('click', () => {
-  $$('#bottomNav button').forEach(x => x.classList.toggle('active', x === b));
-  $$('.tab').forEach(t => t.classList.toggle('active', t.id === 'tab-' + b.dataset.tab));
-  window.scrollTo({top: 0});
-}));
-$('#refreshBtn').addEventListener('click', () => {
-  // キャッシュを捨てて再取得
-  Object.keys(localStorage).filter(k => k.startsWith('fn_cache_')).forEach(k => localStorage.removeItem(k));
-  refreshRanking(false);
-});
-$('#recMoreBtn').addEventListener('click', () => $('#recMore').classList.toggle('hidden'));
-$('#recordForm').addEventListener('submit', e => {
-  e.preventDefault();
-  const records = store.get('records', []);
-  records.push({
-    place: $('#recPlace').value.trim(), species: $('#recSpecies').value.trim(),
-    date: $('#recDate').value || todayStr(), count: $('#recCount').value,
-    size: $('#recSize').value, method: $('#recMethod').value.trim(), memo: $('#recMemo').value.trim()
+  renderOrigin();
+  renderControls();
+  setupOriginSheet();
+  setupOther();
+  $$('#modeChips button').forEach(b => b.addEventListener('click', () => {
+    prefs.mode = b.dataset.mode;
+    store.set('guidePrefs', prefs);
+    renderControls();
+    refresh();
+  }));
+  $$('#capChips button').forEach(b => b.addEventListener('click', () => {
+    prefs.capMin = b.dataset.cap === '' ? null : +b.dataset.cap;
+    store.set('guidePrefs', prefs);
+    renderControls();
+    if (lastDirections) renderDirections(); else refresh();
+  }));
+  $$('#bottomNav button').forEach(b => b.addEventListener('click', () => {
+    $$('#bottomNav button').forEach(x => x.classList.toggle('active', x === b));
+    $$('.tab').forEach(t => t.classList.toggle('active', t.id === 'tab-' + b.dataset.tab));
+  }));
+  $('#refreshBtn').addEventListener('click', refresh);
+  const updateOffline = () => $('#offlineBanner').classList.toggle('hidden', navigator.onLine);
+  window.addEventListener('online', updateOffline);
+  window.addEventListener('offline', updateOffline);
+  updateOffline();
+  let deferredPrompt = null;
+  window.addEventListener('beforeinstallprompt', e => {
+    e.preventDefault();
+    deferredPrompt = e;
+    $('#installBtn').classList.remove('hidden');
   });
-  store.set('records', records);
-  e.target.reset();
-  renderRecords();
-});
-function updateOnline() { $('#offlineBanner').classList.toggle('hidden', navigator.onLine); }
-window.addEventListener('online', updateOnline);
-window.addEventListener('offline', updateOnline);
-updateOnline();
-let deferredInstall = null;
-window.addEventListener('beforeinstallprompt', e => {
-  e.preventDefault(); deferredInstall = e;
-  $('#installBtn').classList.remove('hidden');
-});
-$('#installBtn').addEventListener('click', async () => {
-  if (!deferredInstall) return;
-  deferredInstall.prompt();
-  await deferredInstall.userChoice;
-  deferredInstall = null;
-  $('#installBtn').classList.add('hidden');
-});
-if ('serviceWorker' in navigator) {
-  window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+  $('#installBtn').addEventListener('click', async () => {
+    if (!deferredPrompt) return;
+    deferredPrompt.prompt();
+    await deferredPrompt.userChoice;
+    deferredPrompt = null;
+    $('#installBtn').classList.add('hidden');
+  });
+  try {
+    const [portsData, tideData, detail, catchData] = await Promise.all([
+      fetch('data/ports.json').then(r => r.json()),
+      fetch('data/tide-stations.json').then(r => r.json()),
+      fetch('data/detail.json').then(r => r.json()),
+      fetch('data/catch-data.json').then(r => r.json())
+    ]);
+    PORTS = portsData.ports
+      .filter(p => p[6] && p[7])
+      .map(p => ({
+        code: p[0], name: p[1], reading: p[2], pref: portsData.prefs[p[3]],
+        muni: p[4], type: p[5], lat: p[6], lon: p[7]
+      }));
+    for (const p of PORTS) p.regionId = assignRegion(p);
+    STATIONS = tideData.stations.map(s => ({pc: s[0], hc: s[1], name: s[2], lat: s[3], lon: s[4]}));
+    DETAIL = detail;
+    CATCH = catchData;
+    renderNotes();
+    await refresh();
+  } catch (e) {
+    $('#directionArea').innerHTML = '<div class="card">データの読み込みに失敗しました。再読み込みしてください。</div>';
+  }
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+  }
 }
-init().catch(err => {
-  $('#rankingArea').innerHTML = `<div class="card">データの読み込みに失敗しました。通信環境を確認して再読み込みしてください。<br><small>${esc(err.message)}</small></div>`;
-});
+document.addEventListener('DOMContentLoaded', init);
