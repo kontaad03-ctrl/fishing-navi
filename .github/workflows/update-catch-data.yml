@@ -1,0 +1,42 @@
+name: Update catch data
+
+on:
+  schedule:
+    # 毎日 03:30 JST (18:30 UTC)
+    - cron: '30 18 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-catch-data
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Collect catch reports
+        run: python3 tools/collect_catch.py
+
+      - name: Commit and push if changed
+        run: |
+          if git diff --quiet -- data/catch-data.json; then
+            echo "No changes to data/catch-data.json"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/catch-data.json
+          git commit -m "Update catch data snapshot ($(TZ=Asia/Tokyo date +%Y-%m-%d))"
+          git push
