@@ -5,8 +5,7 @@
    - 天気・風・波・海水温: Open-Meteo (forecast / marine API)。市町村検索も Open-Meteo Geocoding
    - 道路経路: OSRM 公開API (router.project-osrm.org)。取れない場合は直線距離からの推定と明記
    - 潮汐: tide736.net（海上保安庁 書誌第742号 日本沿岸潮汐調和定数表に基づく推算）
-   - 釣果: data/catch-data.json（スペース版が全国収集したスナップショット。生成日時・出典・報告日付き。
-     静的PWAのため毎朝の自動収集はできず、データは同梱時点のもの） */
+   - 釣果: data/catch-data.json（GitHub Actionsが毎日収集するスナップショット。生成日時・出典・報告日付き） */
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -402,7 +401,7 @@ function directionCard(e, rank) {
   const latest = e.catchInfo.latest;
   const catchLine = e.catchInfo.unconfirmed
     ? esc(e.catchInfo.label)
-    : `最新 ${esc(latest.date)}（${e.catchInfo.latestAge}日前）${esc(latest.species)}（${latest.kind === 'boat' ? '船' : '陸っぱり'}）` +
+    : `最新 ${esc(latest.date)}（${e.catchInfo.latestAge}日前）${esc(latest.species)}（${latest.kind === 'boat' ? '船' : latest.kind === 'shore' ? '陸っぱり' : '陸/船不明'}）` +
       `・30日以内${e.catchInfo.reports.length}件<br>` +
       `<a href="${esc(latest.sourceUrl)}" target="_blank" rel="noopener">${esc(latest.sourceName)}</a>`;
   return `
@@ -746,7 +745,7 @@ function renderNotes() {
   const ageDays = gen ? Math.floor((Date.now() - gen.getTime()) / 86400000) : null;
   if (ageDays != null && ageDays >= 2) {
     $('#catchAgeBanner').innerHTML =
-      `<div class="age-banner">釣果データは${genLabel}時点のものです（${ageDays}日前）。静的PWAのため毎朝の自動収集はできません。最新の釣果は出典リンク先で確認してください。</div>`;
+      `<div class="age-banner">釣果データは${genLabel}時点のものです（${ageDays}日前）。毎日の自動更新が止まっている可能性があります。最新の釣果は出典リンク先で確認してください。</div>`;
   }
   const cov = CATCH?.coverage;
   $('#methodNotes').innerHTML = `
@@ -758,7 +757,7 @@ function renderNotes() {
     分類が不明・信頼度の低い報告は点数に効かせすぎません。報告がない魚種・方面はゼロ扱いせず「釣果未確認」と表示します。</p>
     <p><strong>釣果データ</strong>：${genLabel}生成のスナップショット（${CATCH ? CATCH.reports.length : 0}件同梱）。
     ${cov ? `収集時は${cov.sourcesTotal}情報源・${cov.regionsCollected}/${cov.regionsTotal}海域・${cov.itemsCollected}件取得。` : ''}
-    静的PWAでは毎朝の自動収集ができないため、データは同梱時点のまま古くなります。各報告の出典・報告日を表示します。</p>
+    GitHub Actionsで毎日収集して更新します（tools/collect_catch.py）。各報告の出典・報告日を表示します。</p>
     <p>漁港一覧：水産庁「漁港一覧」令和8年4月1日現在。座標：国土交通省 国土数値情報 漁港データ。座標が確認できない港はランキング対象外です。</p>
     <p>潮汐：<a href="https://tide736.net/" target="_blank" rel="noopener">tide736.net</a>（海上保安庁 書誌第742号の調和定数に基づく推算。最寄り潮汐点の値で航海用ではありません）。</p>
     <p><strong>安全注意</strong>：漁港は漁業者の作業場です。立入禁止区域・釣り禁止・駐車ルールは現地の表示を必ず優先してください。
