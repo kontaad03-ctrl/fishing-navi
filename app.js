@@ -172,12 +172,12 @@ async function fetchWeather(points) {
     const lons = batch.map(p => p.lon.toFixed(3)).join(',');
     const keyBase = batch.map(p => p.key).join('-') + '_' + todayStr();
     const fcUrl = `https://api.open-meteo.com/v1/forecast?latitude=${lats}&longitude=${lons}` +
-      `&hourly=temperature_2m,precipitation_probability,weather_code,wind_speed_10m,wind_gusts_10m` +
+      `&hourly=temperature_2m,precipitation_probability,weather_code,wind_speed_10m,wind_direction_10m,wind_gusts_10m` +
       `&forecast_days=7&timezone=Asia%2FTokyo&wind_speed_unit=ms`;
     const marUrl = `https://marine-api.open-meteo.com/v1/marine?latitude=${lats}&longitude=${lons}` +
       `&hourly=wave_height,sea_surface_temperature&forecast_days=7&timezone=Asia%2FTokyo`;
     let fc = null, mar = null;
-    try { fc = await fetchJson(fcUrl, 'wfc_' + keyBase, OM_TTL); } catch {}
+    try { fc = await fetchJson(fcUrl, 'wfc2_' + keyBase, OM_TTL); } catch {}
     try { mar = await fetchJson(marUrl, 'wmar_' + keyBase, OM_TTL); } catch {}
     const fcArr = Array.isArray(fc) ? fc : (fc ? [fc] : []);
     const marArr = Array.isArray(mar) ? mar : (mar ? [mar] : []);
@@ -185,11 +185,19 @@ async function fetchWeather(points) {
   }
   return out;
 }
+const WIND_DIRS = ['北','北北東','北東','東北東','東','東南東','南東','南南東','南','南南西','南西','西南西','西','西北西','北西','北北西'];
+function windLabel(day) {
+  if (!day || day.wind == null) return '風—';
+  if (day.windDir == null) return `風${day.wind.toFixed(1)}m/s`;
+  const name = WIND_DIRS[Math.round(day.windDir / 22.5) % 16];
+  const arrow = '↑↗→↘↓↙←↖'[Math.round(((day.windDir + 180) % 360) / 45) % 8];
+  return `${name}の風${day.wind.toFixed(1)}m/s${arrow}`;
+}
 function summarizeHourly(fc, mar) {
   // まずめ前後（4〜9時・15〜20時）の時間別値で日ごとに集計する
   const days = new Map();
   const get = ds => {
-    if (!days.has(ds)) days.set(ds, {winds:[], gust:null, wave:null, precip:null, temps:[], ssts:[], code:null});
+    if (!days.has(ds)) days.set(ds, {winds:[], windVec:[0,0], gust:null, wave:null, precip:null, temps:[], ssts:[], code:null});
     return days.get(ds);
   };
   const fh = fc?.hourly;
@@ -197,7 +205,11 @@ function summarizeHourly(fc, mar) {
     const h = +t.slice(11, 13);
     if (!((h >= 4 && h <= 9) || (h >= 15 && h <= 20))) return;
     const d = get(t.slice(0, 10));
-    if (fh.wind_speed_10m?.[i] != null) d.winds.push(fh.wind_speed_10m[i]);
+    if (fh.wind_speed_10m?.[i] != null) {
+      d.winds.push(fh.wind_speed_10m[i]);
+      const dir = fh.wind_direction_10m?.[i];
+      if (dir != null) { const r = dir * Math.PI / 180; d.windVec[0] += Math.sin(r) * fh.wind_speed_10m[i]; d.windVec[1] += Math.cos(r) * fh.wind_speed_10m[i]; }
+    }
     if (fh.wind_gusts_10m?.[i] != null) d.gust = Math.max(d.gust ?? 0, fh.wind_gusts_10m[i]);
     if (fh.precipitation_probability?.[i] != null) d.precip = Math.max(d.precip ?? 0, fh.precipitation_probability[i]);
     if (fh.temperature_2m?.[i] != null) d.temps.push(fh.temperature_2m[i]);
@@ -215,7 +227,9 @@ function summarizeHourly(fc, mar) {
   const result = new Map();
   for (const [ds, d] of days) {
     result.set(ds, {
-      wind: avg(d.winds), gust: d.gust, wave: d.wave, precip: d.precip,
+      wind: avg(d.winds),
+      windDir: (d.windVec[0] || d.windVec[1]) ? (Math.atan2(d.windVec[0], d.windVec[1]) * 180 / Math.PI + 360) % 360 : null,
+      gust: d.gust, wave: d.wave, precip: d.precip,
       temp: avg(d.temps), sst: avg(d.ssts), code: d.code
     });
   }
@@ -395,7 +409,7 @@ function directionCard(e, rank) {
   const [km, kc] = markOf(e.catchInfo.score);
   const day = e.day;
   const cond = day
-    ? `風${day.wind != null ? day.wind.toFixed(1) + 'm/s' : '—'}・突風${day.gust != null ? day.gust.toFixed(1) + 'm/s' : '—'}・波${day.wave != null ? day.wave.toFixed(1) + 'm' : '—'}` +
+    ? `${windLabel(day)}・突風${day.gust != null ? day.gust.toFixed(1) + 'm/s' : '—'}・波${day.wave != null ? day.wave.toFixed(1) + 'm' : '—'}` +
       `${day.sst != null ? '・海水温' + day.sst.toFixed(1) + '℃' : ''}${day.precip != null ? '・降水確率' + Math.round(day.precip) + '%' : ''}`
     : '天気データ未取得';
   const latest = e.catchInfo.latest;
@@ -548,7 +562,7 @@ async function openPorts(regionId) {
         <div class="score-row"><span class="label">釣果期待</span><div class="bar"><div style="width:${s.catchScorePort}%"></div></div><span class="val">${s.catchScorePort}</span></div>
         <div class="score-row"><span class="label">移動負担</span><div class="bar"><div style="width:${travelScore(s.route)}%"></div></div><span class="val">${travelScore(s.route)}</span></div>
       </div>
-      <div class="rank-meta">${s.day ? `風${s.day.wind != null ? s.day.wind.toFixed(1) + 'm/s' : '—'}・突風${s.day.gust != null ? s.day.gust.toFixed(1) + 'm/s' : '—'}・波${s.day.wave != null ? s.day.wave.toFixed(1) + 'm' : '—'}${s.day.sst != null ? '・海水温' + s.day.sst.toFixed(1) + '℃' : ''}` : '天気データ未取得'}
+      <div class="rank-meta">${s.day ? `${windLabel(s.day)}・突風${s.day.gust != null ? s.day.gust.toFixed(1) + 'm/s' : '—'}・波${s.day.wave != null ? s.day.wave.toFixed(1) + 'm' : '—'}${s.day.sst != null ? '・海水温' + s.day.sst.toFixed(1) + '℃' : ''}` : '天気データ未取得'}
       ／ ${esc(routeLabel(s.route))}${s.mentioned ? '／直近釣果に港名の言及あり' : ''}</div>
       <div class="rank-meta">${portBadges(s.port)}</div>
       <div class="port-detail hidden" id="detail-${esc(s.port.code)}"></div>
