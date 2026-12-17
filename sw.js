@@ -1,4 +1,4 @@
-const CACHE = 'fishing-navi-v3';
+const CACHE = 'fishing-navi-v4';
 const SHELL = ['./', './index.html', './app.js', './style.css', './manifest.json',
   './icons/icon.svg',
   './data/ports.json', './data/tide-stations.json', './data/detail.json', './data/catch-data.json'];
@@ -11,8 +11,15 @@ self.addEventListener('activate', e => {
 self.addEventListener('fetch', e => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET') return;
-  if (url.origin === self.location.origin) {
-    // App shell & data: cache-first, refresh in background
+  if (url.origin === self.location.origin && url.pathname.includes('/data/')) {
+    // Data (catch snapshot etc.): network-first so the latest daily update
+    // shows immediately; fall back to cache only when offline.
+    e.respondWith(fetch(e.request).then(res => {
+      if (res.ok) { const copy = res.clone(); caches.open(CACHE).then(c => c.put(e.request, copy)); }
+      return res;
+    }).catch(() => caches.match(e.request, {ignoreSearch: true})));
+  } else if (url.origin === self.location.origin) {
+    // App shell: cache-first, refresh in background
     e.respondWith(caches.match(e.request, {ignoreSearch: true}).then(hit => {
       const net = fetch(e.request).then(res => {
         if (res.ok) { const copy = res.clone(); caches.open(CACHE).then(c => c.put(e.request, copy)); }
