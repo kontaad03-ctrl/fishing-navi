@@ -2,8 +2,8 @@ name: Update catch data
 
 on:
   schedule:
-    # 毎日 03:37 JST (18:37 UTC)
-    - cron: '37 18 * * *'
+    # 毎日 00:37 JST (15:37 UTC)
+    - cron: '37 15 * * *'
   workflow_dispatch:
 
 permissions:
