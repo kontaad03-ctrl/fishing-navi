@@ -110,7 +110,8 @@ const DEFAULT_ORIGIN = {kind:'muni', label:'大館市', pref:'秋田県', lat:40
 let PORTS = [], STATIONS = [], DETAIL = null, CATCH = null;
 let origin = store.get('origin2', DEFAULT_ORIGIN);
 let prefs = store.get('guidePrefs', {mode:'all', capMin:null});
-let speciesId = store.get('species', 'none');
+let speciesIds = new Set(store.get('speciesList', null) ||
+  (store.get('species', 'none') !== 'none' ? [store.get('species', 'none')] : []));
 let selectedDate = todayStr();
 let favorites = new Set(store.get('favorites', []));
 let lastDirections = null; // 計算結果キャッシュ（方面カード描画・カレンダー用）
@@ -274,7 +275,7 @@ function comfortScore(day) {
 }
 function catchReportsFor(regionId) {
   if (!CATCH) return [];
-  const sp = SPECIES.find(s => s[0] === speciesId);
+  const sps = SPECIES.filter(s => speciesIds.has(s[0]));
   const today = new Date(todayStr() + 'T00:00:00');
   return CATCH.reports
     .filter(r => r[0] === regionId)
@@ -285,7 +286,7 @@ function catchReportsFor(regionId) {
     }))
     .filter(r => r.ageDays >= 0 && r.ageDays <= 30)
     .filter(r => prefs.mode === 'all' || r.kind === prefs.mode)
-    .filter(r => !sp[2] || sp[2].test(r.species || ''));
+    .filter(r => !sps.length || sps.some(sp => sp[2].test(r.species || '')));
 }
 function catchScore(regionId) {
   const reports = catchReportsFor(regionId);
@@ -293,7 +294,7 @@ function catchScore(regionId) {
   if (!reports.length) {
     return {
       score: 40, reports, unconfirmed: true,
-      label: speciesId === 'none' ? '釣果未確認（30日以内）' : 'この魚種の釣果未確認（30日以内）',
+      label: !speciesIds.size ? '釣果未確認（30日以内）' : '選んだ魚種の釣果未確認（30日以内）',
       collectedCount: region?.collectedCount ?? 0
     };
   }
@@ -642,10 +643,13 @@ function renderControls() {
   $$('#capChips button').forEach(b =>
     b.classList.toggle('active', (b.dataset.cap === '' ? null : +b.dataset.cap) === prefs.capMin));
   $('#speciesChips').innerHTML = SPECIES.map(([id, label]) =>
-    `<button data-species="${id}" class="${id === speciesId ? 'active' : ''}">${label}</button>`).join('');
+    `<button data-species="${id}" class="${(id === 'none' ? !speciesIds.size : speciesIds.has(id)) ? 'active' : ''}">${label}</button>`).join('');
   $$('#speciesChips button').forEach(b => b.addEventListener('click', () => {
-    speciesId = b.dataset.species;
-    store.set('species', speciesId);
+    const id = b.dataset.species;
+    if (id === 'none') speciesIds.clear();
+    else if (speciesIds.has(id)) speciesIds.delete(id);
+    else speciesIds.add(id);
+    store.set('speciesList', [...speciesIds]);
     renderControls();
     refresh();
   }));
