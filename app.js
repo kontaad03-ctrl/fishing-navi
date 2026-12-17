@@ -846,7 +846,15 @@ async function init() {
     $('#directionArea').innerHTML = '<div class="card">データの読み込みに失敗しました。再読み込みしてください。</div>';
   }
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('sw.js').catch(() => {});
+    let reloading = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (reloading) return;
+      reloading = true;
+      location.reload();
+    });
+    navigator.serviceWorker.register('sw.js')
+      .then(reg => reg.update())
+      .catch(() => {});
   }
 }
 document.addEventListener('DOMContentLoaded', init);

@@ -1,4 +1,4 @@
-const CACHE = 'fishing-navi-v5';
+const CACHE = 'fishing-navi-v6';
 const SHELL = ['./', './index.html', './app.js', './style.css', './manifest.json',
   './icons/icon.svg',
   './data/ports.json', './data/tide-stations.json', './data/detail.json', './data/catch-data.json'];
