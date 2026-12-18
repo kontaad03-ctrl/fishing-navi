@@ -215,6 +215,49 @@ async function fetchWeather(points) {
   }
   return out;
 }
+
+// 気象庁の警報・注意報（サイト表示用JSON。仕様変更の可能性あり、取れないときは表示しない）
+const PREF_OFFICES = {
+  '北海道':['011000','012000','013000','014030','014100','015000','016000','017000'],
+  '青森県':['020000'],'岩手県':['030000'],'宮城県':['040000'],'秋田県':['050000'],
+  '山形県':['060000'],'福島県':['070000'],'茨城県':['080000'],'栃木県':['090000'],
+  '群馬県':['100000'],'埼玉県':['110000'],'千葉県':['120000'],'東京都':['130000'],
+  '神奈川県':['140000'],'新潟県':['150000'],'富山県':['160000'],'石川県':['170000'],
+  '福井県':['180000'],'山梨県':['190000'],'長野県':['200000'],'岐阜県':['210000'],
+  '静岡県':['220000'],'愛知県':['230000'],'三重県':['240000'],'滋賀県':['250000'],
+  '京都府':['260000'],'大阪府':['270000'],'兵庫県':['280000'],'奈良県':['290000'],
+  '和歌山県':['300000'],'鳥取県':['310000'],'島根県':['320000'],'岡山県':['330000'],
+  '広島県':['340000'],'山口県':['350000'],'徳島県':['360000'],'香川県':['370000'],
+  '愛媛県':['380000'],'高知県':['390000'],'福岡県':['400000'],'佐賀県':['410000'],
+  '長崎県':['420000'],'熊本県':['430000'],'大分県':['440000'],'宮崎県':['450000'],
+  '鹿児島県':['460100'],'沖縄県':['471000']
+};
+const WARNING_NAMES = {
+  '02':'暴風雪警報','03':'大雨警報','04':'洪水警報','05':'暴風警報','06':'大雪警報',
+  '07':'波浪警報','08':'高潮警報','09':'土砂災害警報','10':'大雨注意報','12':'大雪注意報',
+  '13':'風雪注意報','14':'雷注意報','15':'強風注意報','16':'波浪注意報','18':'洪水注意報',
+  '19':'高潮注意報','29':'土砂災害注意報','32':'暴風雪特別警報','33':'大雨特別警報',
+  '35':'暴風特別警報','36':'大雪特別警報','37':'波浪特別警報','38':'高潮特別警報','39':'土砂災害特別警報'
+};
+async function fetchWarnings(prefs) {
+  const out = new Map();
+  await Promise.all([...new Set(prefs)].map(async pref => {
+    const names = new Set();
+    for (const office of PREF_OFFICES[pref] || []) {
+      try {
+        const data = await fetchJson(
+          `https://www.jma.go.jp/bosai/warning/data/warning/${office}.json`,
+          'jmawarn_' + office, 30 * 60 * 1000);
+        for (const at of data?.areaTypes || [])
+          for (const area of at.areas || [])
+            for (const w of area.warnings || [])
+              if (w.status !== '解除' && WARNING_NAMES[w.code]) names.add(WARNING_NAMES[w.code]);
+      } catch {}
+    }
+    out.set(pref, [...names]);
+  }));
+  return out;
+}
 const WIND_DIRS = ['北','北北東','北東','東北東','東','東南東','南東','南南東','南','南南西','南西','西南西','西','西北西','北西','北北西'];
 function windLabel(day) {
   if (!day || day.wind == null) return '風—';
@@ -382,9 +425,10 @@ async function computeDirections() {
   }
   candidates.sort((a, b) => a.nearest.straightKm - b.nearest.straightKm);
   const top = candidates.slice(0, 14);
-  const [routes, weather] = await Promise.all([
+  const [routes, weather, warnings] = await Promise.all([
     fetchRoutes(top.map(c => ({key: c.regionId, lat: c.nearest.lat, lon: c.nearest.lon}))),
-    fetchWeather(top.map(c => ({key: c.regionId, lat: c.nearest.lat, lon: c.nearest.lon})))
+    fetchWeather(top.map(c => ({key: c.regionId, lat: c.nearest.lat, lon: c.nearest.lon}))),
+    fetchWarnings(top.flatMap(c => REGION_DEFS[c.regionId]?.prefs || []))
   ]);
   if (seq !== computeSeq) return null;
   const entries = top.map(c => {
@@ -409,6 +453,9 @@ async function computeDirections() {
       areasLabel: region?.areasLabel || '',
       arrow, dirName, route, ferry, catchInfo, byDate,
       ports: c.ports, nearest: c.nearest,
+      warnings: (REGION_DEFS[c.regionId]?.prefs || [])
+        .map(pref => ({pref, names: warnings.get(pref) || []}))
+        .filter(w => w.names.length),
       expedition: ferry || route.km > 200,
       overCap: prefs.capMin != null && route.min > prefs.capMin
     };
@@ -463,6 +510,9 @@ function directionCard(e, rank) {
     </div>
     <div class="rank-reason">${esc(reasonText(e))}</div>
     <div class="rank-meta">${esc(cond)}（まずめ時間帯・代表港${esc(e.nearest.name)}漁港付近）</div>
+    ${selectedDate === todayStr() && e.warnings?.length
+      ? `<div class="rank-meta">⚠ 気象庁：${e.warnings.map(w => `${esc(w.pref)}に${w.names.map(esc).join('・')}`).join('／')} 発表中（県内のどこか。詳細は公式確認）</div>`
+      : ''}
     <div class="rank-meta">${catchLine}</div>
     <div class="rank-meta">${esc(e.nearest.muni)}・${esc(e.nearest.name)}漁港まで ${esc(routeLabel(e.route))}${e.ferry ? '・フェリー等が必要' : ''}</div>
   </button>`;
