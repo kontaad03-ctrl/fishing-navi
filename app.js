@@ -164,6 +164,29 @@ async function fetchJson(url, cacheKey, ttlMs) {
   return data;
 }
 const OM_TTL = 3 * 3600 * 1000;
+// 予備の天気源: MET Norway (api.met.no, ECMWFモデル)。Open-Meteoが上限等で
+// 取得できないときだけ使う。波・突風は日本付近では取れない。
+async function fetchMetNorway(p) {
+  const url = `https://api.met.no/weatherapi/locationforecast/2.0/compact?lat=${p.lat.toFixed(3)}&lon=${p.lon.toFixed(3)}`;
+  const data = await fetchJson(url, 'metno_' + p.key + '_' + todayStr(), OM_TTL);
+  const hourly = {time: [], temperature_2m: [], precipitation_probability: [],
+    weather_code: [], wind_speed_10m: [], wind_direction_10m: [], wind_gusts_10m: []};
+  for (const ts of data?.properties?.timeseries || []) {
+    const jst = new Date(new Date(ts.time).getTime() + 9 * 3600 * 1000);
+    const pad = n => String(n).padStart(2, '0');
+    hourly.time.push(`${jst.getUTCFullYear()}-${pad(jst.getUTCMonth() + 1)}-${pad(jst.getUTCDate())}T${pad(jst.getUTCHours())}:00`);
+    const d = ts.data?.instant?.details || {};
+    hourly.temperature_2m.push(d.air_temperature ?? null);
+    const amt = ts.data?.next_1_hours?.details?.precipitation_amount;
+    hourly.precipitation_probability.push(amt == null ? null : Math.min(100, amt * 60));
+    hourly.weather_code.push(null);
+    hourly.wind_speed_10m.push(d.wind_speed ?? null);
+    hourly.wind_direction_10m.push(d.wind_from_direction ?? null);
+    hourly.wind_gusts_10m.push(null);
+  }
+  return {hourly};
+}
+
 // points: [{key, lat, lon}] → Map key -> {days: Map date -> {wind,gust,wave,precip,temp,sst,code}}
 async function fetchWeather(points) {
   const out = new Map();
@@ -182,7 +205,13 @@ async function fetchWeather(points) {
     try { mar = await fetchJson(marUrl, 'wmar_' + keyBase, OM_TTL); } catch {}
     const fcArr = Array.isArray(fc) ? fc : (fc ? [fc] : []);
     const marArr = Array.isArray(mar) ? mar : (mar ? [mar] : []);
-    batch.forEach((p, j) => out.set(p.key, summarizeHourly(fcArr[j], marArr[j])));
+    for (let j = 0; j < batch.length; j++) {
+      let fcOne = fcArr[j];
+      if (!fcOne?.hourly?.time?.length) {
+        try { fcOne = await fetchMetNorway(batch[j]); } catch {}
+      }
+      out.set(batch[j].key, summarizeHourly(fcOne, marArr[j]));
+    }
   }
   return out;
 }
@@ -770,7 +799,7 @@ function renderNotes() {
     <p><strong>評価方法</strong>：総合＝快適さ40%＋釣果期待40%＋移動負担20%。強風・高波（突風15m/s以上／風12m/s以上／波2.5m以上）は中止推奨とし総合35点上限にします。</p>
     <p>方面は起点から道路経路（OSRM公開API）で200km以内の海域を通常ランキングとし、200km超・フェリー必須・移動時間上限超は遠征枠に分けます。経路が取れない場合は直線距離からの推定と明記します。方面の代表港はその海域で起点に最も近い漁港です。</p>
     <p>快適さは、まずめ前後（4〜9時・15〜20時）の風・突風・波・降水確率・気温から計算します。天気・風・波・海水温は
-    <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a>（モデル値で実測ではありません）。</p>
+    <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a>、取得できないときは予備としてData from MET Norway（モデル値で実測ではありません。予備使用時は波・突風なしで判定します）。</p>
     <p>釣果期待は、直近30日以内の報告について、報告量（出典信頼度と新しさで重み付け）・最新報告の新しさ・サイズ/匹数・出典信頼度で差をつけます。
     分類が不明・信頼度の低い報告は点数に効かせすぎません。報告がない魚種・方面はゼロ扱いせず「釣果未確認」と表示します。</p>
     <p><strong>釣果データ</strong>：${genLabel}生成のスナップショット（${CATCH ? CATCH.reports.length : 0}件同梱）。
